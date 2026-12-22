@@ -25,7 +25,7 @@ python3 -B update.py --check &&
 python3 -B update.py
 ```
 
-The check verifies the package, installed runtime libraries, service directory and settings. It reads the existing journal when present. A fresh /monitor response must have diagnosticsVersion 2, readOnly true, tradingEnabled false and the configured mode. STARTING can last until the persisted retry time. A PAUSED or FROZEN state is a monitoring result and will be preserved. A successful software restart says nothing about provider agreement.
+The check verifies the package, installed runtime libraries, service directory and settings. The update also carries any `-SNAPSHOT` library, currently FC-JDK, because its version number does not change when it is rebuilt. Every other library must already match the release. `BUILD.json` records the SwapHall and Freeverse commits and the FC-JDK checksum, and the saved directory keeps the previous copies for rollback. It reads the existing journal when present. A fresh /monitor response must have diagnosticsVersion 2, readOnly true, tradingEnabled false and the configured mode. STARTING can last until the persisted retry time. A PAUSED or FROZEN state is a monitoring result and will be preserved. A successful software restart says nothing about provider agreement.
 
 ```sh
 curl -fsS http://127.0.0.1:8787/monitor | python3 -m json.tool
