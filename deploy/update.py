@@ -17,7 +17,15 @@ HOME = Path.home()
 BASE = HOME / "swaphall-monitor"
 UNIT = "swaphall-monitor.service"
 JARS = ("swaphall.jar", "swaphall-report.jar")
-FILES = JARS + ("SHA256SUMS",)
+FILES = JARS + ("SHA256SUMS", "BUILD.json")
+
+
+def carried_libs(source):
+    """Runtime libraries shipped with an update or saved for rollback, as lib/NAME."""
+    folder = source / "lib"
+    if folder.is_symlink() or not folder.is_dir():
+        return ()
+    return tuple(sorted("lib/" + f.name for f in folder.glob("*.jar")))
 
 
 def require(condition, message):
@@ -55,32 +63,41 @@ def wait_ready(port, mode, updated):
     raise RuntimeError("No response from the local monitor")
 
 
-def copy_current():
+def copy_current(files):
     saved = Path(tempfile.mkdtemp(dir=BASE, prefix="saved-jars-"))
-    for name in FILES:
+    for name in files:
         if (BASE/name).is_file():
+            (saved/name).parent.mkdir(exist_ok=True)
             shutil.copyfile(BASE/name, saved/name)
     print("Previous application files saved in", saved, flush=True)
     return saved
 
 
-def swap(source):
+def swap(source, files):
     # Prepare all files before the atomic replacements. Never replace the data directory.
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
-        for name in FILES:
-            if (source/name).is_file():
+        for name in files:
+            if (source/name).is_file() and not (source/name).is_symlink():
+                (Path(tmp)/name).parent.mkdir(exist_ok=True)
                 shutil.copyfile(source/name, Path(tmp)/name)
-        for name in FILES:
+        for name in files:
             if (Path(tmp)/name).exists():
                 os.replace(Path(tmp)/name, BASE/name)
-            elif name == "swaphall-report.jar" and (BASE/name).exists():
-                (BASE/name).unlink()  # The original trial may predate the separate reporter.
+            elif name in ("swaphall-report.jar", "BUILD.json") and (BASE/name).exists():
+                (BASE/name).unlink()  # Older versions predate the reporter and the build record.
 
 
 def run(args):
     subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=PATCH, check=True)
-    subprocess.run(["sha256sum", "--quiet", "-c", str(PATCH/"RUNTIME.sha256")], cwd=BASE, check=True)
-    require(all(not (BASE/f).is_symlink() for f in FILES), "Unexpected symlink in application files")
+    carried = carried_libs(Path(args.rollback).resolve() if args.rollback else PATCH)
+    files = FILES + carried
+    with tempfile.NamedTemporaryFile("w", dir=BASE, suffix=".sha256") as runtime:
+        # Every library this update does not replace must match the release exactly.
+        runtime.write("".join(line for line in (PATCH/"RUNTIME.sha256").read_text().splitlines(True)
+                              if line[66:].strip() not in carried))
+        runtime.flush()
+        subprocess.run(["sha256sum", "--quiet", "-c", runtime.name], cwd=BASE, check=True)
+    require(all(not (BASE/f).is_symlink() for f in files), "Unexpected symlink in application files")
     require((BASE/"swaphall.jar").is_file() and (BASE/"SHA256SUMS").is_file(), "Missing existing installation")
     unit_dir = subprocess.check_output(
         ["systemctl", "--user", "show", UNIT, "--property=WorkingDirectory", "--value"], text=True).strip()
@@ -98,15 +115,23 @@ def run(args):
                 all((source/f).is_file() for f in ("swaphall.jar","SHA256SUMS")), "Invalid rollback directory")
     with tempfile.TemporaryDirectory(dir=BASE) as tmp:
         stage = Path(tmp)
-        (stage/"lib").symlink_to(BASE/"lib", target_is_directory=True)
-        for name in JARS:
+        if carried:
+            (stage/"lib").mkdir()
+            for lib in (BASE/"lib").iterdir():
+                (stage/"lib"/lib.name).symlink_to(lib)
+        else:
+            (stage/"lib").symlink_to(BASE/"lib", target_is_directory=True)
+        replaced = JARS + carried + ("BUILD.json",)
+        for name in replaced:
             if (source/name).is_file():
+                if (stage/name).is_symlink():
+                    (stage/name).unlink()
                 shutil.copyfile(source/name,stage/name)
         if args.rollback:
             shutil.copyfile(source/"SHA256SUMS",stage/"SHA256SUMS")
         else:
-            lines = [line for line in (BASE/"SHA256SUMS").read_text().splitlines() if line[66:] not in JARS]
-            lines += [digest(stage/name)+"  "+name for name in JARS]
+            lines = [line for line in (BASE/"SHA256SUMS").read_text().splitlines() if line[66:] not in replaced]
+            lines += [digest(stage/name)+"  "+name for name in replaced if (stage/name).is_file()]
             (stage/"SHA256SUMS").write_text("\n".join(lines)+"\n")
         subprocess.run(["/usr/bin/java","-jar",stage/"swaphall.jar","--check-monitor",BASE/"config"],check=True)
         if (stage/"swaphall-report.jar").exists() and (BASE/"data"/(mode.lower()+"-metrics.db")).is_file():
@@ -117,16 +142,16 @@ def run(args):
         print("Preflight passed.",flush=True)
         if args.check:
             return
-        previous = copy_current()
+        previous = copy_current(files)
         try:
             service("stop")
-            swap(stage)
+            swap(stage, files)
             service("start")
             wait_ready(port,mode,not args.rollback)
         except (Exception, KeyboardInterrupt):
             print("Update failed. Restoring previous application files.",file=sys.stderr)
             service("stop")
-            swap(previous)
+            swap(previous, files)
             service("start")
             wait_ready(port,mode,False)
             raise

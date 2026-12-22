@@ -1,15 +1,66 @@
-"""Package only the declared runtime classpath, public samples and the Ubuntu user service."""
+"""Package only the declared runtime classpath, public samples and the Ubuntu user service.
+
+Records which SwapHall and Freeverse commits produced the release in BUILD.json. Refuses to
+package uncommitted sources or an FC-JDK jar that does not match the Freeverse checkout,
+unless --allow-dirty is given, in which case BUILD.json says so.
+"""
+import argparse
 import hashlib
 import io
+import json
 from pathlib import Path
 import re
-import sys
+import subprocess
 import tarfile
 import zipfile
 
 project = Path(__file__).resolve().parents[1]
-out = Path(sys.argv[1]) if len(sys.argv)>1 else project / "target"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("out", nargs="?", type=Path, default=project / "target")
+parser.add_argument("--freeverse", type=Path, default=project.parent / "Freeverse")
+parser.add_argument("--allow-dirty", action="store_true",
+                    help="package anyway and mark the build as not reproducible")
+args = parser.parse_args()
+out = args.out
 out.mkdir(parents=True, exist_ok=True)
+
+
+def git(repo, *command):
+    return subprocess.run(["git", "-C", str(repo), *command], capture_output=True, text=True,
+                          check=True, timeout=10).stdout.strip()
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def newest(folder):
+    return max((f.stat().st_mtime for f in folder.rglob("*") if f.is_file()), default=0)
+
+
+problems = []
+hall_dirty = git(project, "status", "--porcelain", "--", "pom.xml", "src", "deploy", "examples")
+if hall_dirty:
+    problems.append("SwapHall has uncommitted changes:\n" + hall_dirty)
+fcjdk = args.freeverse / "FC-JDK"
+built = fcjdk / "target/FC-JDK-1.0-SNAPSHOT.jar"
+shipped = project / "target/lib/FC-JDK-1.0-SNAPSHOT.jar"
+free_dirty = git(args.freeverse, "status", "--porcelain", "--", "FC-JDK", "pom.xml")
+if free_dirty:
+    problems.append("Freeverse FC-JDK has uncommitted changes:\n" + free_dirty)
+if not built.is_file() or built.stat().st_mtime < newest(fcjdk / "src/main"):
+    problems.append("FC-JDK jar is missing or older than its sources. Rebuild and install it from Freeverse.")
+elif sha(built) != sha(shipped):
+    problems.append("target/lib FC-JDK differs from the Freeverse build. Install FC-JDK, then rerun mvn -o package.")
+if problems and not args.allow_dirty:
+    raise SystemExit("Refusing to package:\n- " + "\n- ".join(problems))
+build = {
+    "swapHall": {"commit": git(project, "rev-parse", "HEAD"), "dirty": bool(hall_dirty)},
+    "freeverse": {"commit": git(args.freeverse, "rev-parse", "HEAD"), "dirty": bool(free_dirty)},
+    "fcJdkSha256": sha(shipped),
+    "reproducible": not problems,
+}
+build_json = (json.dumps(build, indent=2, sort_keys=True) + "\n").encode()
 main = project / "target/swaphall.jar"
 with zipfile.ZipFile(main) as z:
     manifest = z.read("META-INF/MANIFEST.MF").decode().replace("\r\n ", "")
@@ -45,10 +96,13 @@ with tarfile.open(archive,"w:gz",compresslevel=3) as bundle:
             raw=raw.replace(b"(deploy/UBUNTU.md)",b"(UBUNTU.md)")
         checks.append(hashlib.sha256(raw).hexdigest()+"  "+name+"\n")
         put(name,raw)
+    checks.append(hashlib.sha256(build_json).hexdigest()+"  BUILD.json\n")
+    put("BUILD.json",build_json)
     put("SHA256SUMS","".join(checks).encode())
 digest=hashlib.sha256(archive.read_bytes()).hexdigest()
 (archive.parent/(archive.name+".sha256")).write_text(digest+"  "+archive.name+"\n")
 print(archive,digest,len(libs),"dependencies")
+print("BUILD.json", json.dumps(build, sort_keys=True))
 
 # The reporter also works alongside a running monitor with the same runtime jars.
 standalone=out/report.name
@@ -63,7 +117,12 @@ patch=out/"swaphall-stage1.tar.gz"
 parts={"swaphall.jar":main.read_bytes(),"swaphall-report.jar":report.read_bytes(),
        "update.py":(project/"deploy/update.py").read_bytes(),
        "UBUNTU.md":(project/"deploy/UBUNTU.md").read_bytes(),
-       "RUNTIME.sha256":"".join(line for line in checks if line[66:].startswith("lib/")).encode()}
+       "RUNTIME.sha256":"".join(line for line in checks if line[66:].startswith("lib/")).encode(),
+       "BUILD.json":build_json}
+# Snapshot dependencies can change without a version change, so the update carries them.
+for lib in libs:
+    if "-SNAPSHOT" in lib:
+        parts[lib]=(project/"target"/lib).read_bytes()
 parts["SHA256SUMS"]="".join(hashlib.sha256(raw).hexdigest()+"  "+name+"\n" for name,raw in parts.items()).encode()
 with tarfile.open(patch,"w:gz") as bundle:
     for name,raw in parts.items():

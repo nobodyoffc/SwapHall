@@ -60,7 +60,7 @@ public final class HallHttp implements AutoCloseable {
         try (req) {
             Response res;
             try {
-                res = route(req);
+                res = loopbackHost(req) ? route(req) : error(421,"Unexpected host");
             } catch (NoSuchElementException e) {
                 res = error(404,"Unknown dealer");
             } catch (IllegalArgumentException | JsonParseException e) {
@@ -159,6 +159,14 @@ public final class HallHttp implements AutoCloseable {
             }
         }
         return error(404,"Unknown operation");
+    }
+
+    // A browser page that rebinds its own domain to 127.0.0.1 still sends that domain as Host.
+    private boolean loopbackHost(HttpExchange req) {
+        List<String> values = req.getRequestHeaders().get("Host");
+        if (values == null || values.size() != 1) return false;
+        String host = values.get(0).toLowerCase(Locale.ROOT);
+        return host.equals("127.0.0.1:" + port()) || host.equals("localhost:" + port());
     }
 
     private String authenticate(HttpExchange req) {

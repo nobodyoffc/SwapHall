@@ -3,6 +3,8 @@ package org.freecash.swaphall;
 import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.io.*;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.*;
 import java.nio.file.Path;
@@ -97,6 +99,32 @@ class HallHttpTest {
         Path capture = dir.resolve("capture.db");
         try (Ledger db = new Ledger(capture,c)) { LedgerTest.scan(db); }
         assertThrows(IllegalArgumentException.class, () -> Ledger.replay(capture,c));
+    }
+
+    private static int rawStatus(int port, String hostHeader) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(4000);
+            String request = "GET /health HTTP/1.1\r\n" + (hostHeader == null ? "" : "Host: " + hostHeader + "\r\n")
+                    + "Connection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            String status = new BufferedReader(new InputStreamReader(socket.getInputStream())).readLine();
+            return status == null ? -1 : Integer.parseInt(status.split(" ")[1]);
+        }
+    }
+
+    @Test void onlyLoopbackHostNamesAreServed() throws Exception {
+        try (Ledger db = new Ledger(dir.resolve("db"),LedgerTest.config());
+             HallHttp http = new HallHttp(db,0,Map.of())) {
+            http.start();
+            int port = http.port();
+            assertEquals(200, rawStatus(port, "127.0.0.1:" + port));
+            assertEquals(200, rawStatus(port, "LOCALHOST:" + port));
+            assertEquals(421, rawStatus(port, "attacker.example:" + port));
+            assertEquals(421, rawStatus(port, "127.0.0.1:" + (port + 1)));
+            assertEquals(421, rawStatus(port, "127.0.0.1"));
+            int missing = rawStatus(port, null);
+            assertTrue(missing == 400 || missing == 421, "missing Host gave " + missing);
+        }
     }
 
     @Test void untrustedHintsNeverCreateOrdersOrAffectTheScanner() throws Exception {
