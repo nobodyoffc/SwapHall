@@ -94,7 +94,11 @@ public final class HallHttp implements AutoCloseable {
         String method = req.getRequestMethod();
         if (monitor!=null) {
             if (!"GET".equals(method)) return error(405,"Read-only monitoring");
-            if ("/monitor".equals(path)) return ok(monitor.get());
+            if ("/monitor".equals(path)) {
+                var body=JSON.toJsonTree(monitor.get()).getAsJsonObject();
+                body.addProperty("diagnosticsVersion",2);
+                return ok(body);
+            }
             if (ledger==null) return "/health".equals(path)?ok(monitor.get()):error(404,"No watch configured");
             synchronized (ledger) {
                 if (!monitor.get().serving()) return "/health".equals(path)

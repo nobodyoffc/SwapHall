@@ -76,7 +76,7 @@ final class Monitor implements AutoCloseable {
         } catch (Fork | Conflict | BlockConflict e) { trace.issue="HASH_CONFLICT"; }
         catch (Behind e) { trace.issue="BEHIND_CHECKPOINT"; }
         catch (Lag e) { trace.issue="PROVIDER_LAG"; }
-        catch (Exception e) { trace.issue="READ_FAILED_"+e.getClass().getSimpleName(); }
+        catch (Exception e) { trace.issue=trace.failureCode!=null?trace.failureCode:"READ_FAILED_"+e.getClass().getSimpleName(); }
         return null;
     }
 

@@ -196,6 +196,7 @@ class MonitorTest {
             assertEquals(503,get(port,"/health",false).statusCode());
             assertEquals(503,get(port,"/dealers",false).statusCode());
             assertTrue(get(port,"/monitor",false).body().contains("STALE"));
+            assertTrue(get(port,"/monitor",false).body().contains("\"diagnosticsVersion\":2"));
         }
     }
 }

@@ -4,6 +4,8 @@ Standalone Java 17 and Maven project for the SwapHall observation service. The i
 
 ## Continuous monitoring
 
+Stage 1 adds synchronization-aware BCH fallback and compact header checks for provider sampling. Dealer observation retains the existing transaction verification. See the [Ubuntu deployment guide](deploy/UBUNTU.md) for an in-place upgrade, rollback and the operation and incident tables. Use the same data directory to retain the original metric history.
+
 Use the [Ubuntu deployment guide](deploy/UBUNTU.md) for the systemd user service, provider limits and recovery. Build with JDK 17 and the local FC-JDK dependency as described under **Run the trial**. From the project root run
 
 ```sh

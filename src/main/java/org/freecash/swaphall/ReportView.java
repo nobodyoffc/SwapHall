@@ -62,7 +62,32 @@ final class ReportView {
         details.row(r.successful,r.catchingUp,r.paused,r.frozenRounds,r.lateStarts,r.maxStartDelaySeconds,
                 r.bch.acceptedWithBackup+"/"+r.bch.backupRounds);
         var all=new ArrayList<>(List.of(response,chains,usage,daily,details));
+        if (!r.operations.isEmpty()) {
+            Table latency=new Table("Time per request including failures (ms)","Provider","Operation","Calls","Failed","p50","p95","p99","Max");
+            r.operations.forEach((name,kinds)->kinds.forEach((kind,op)->{
+                var t=op.time;
+                latency.row(name,kind,t.count,op.failures,t.p50Ms,t.p95Ms,t.p99Ms,t.maxMs);
+            }));
+            all.add(latency);
+        }
+        if (!r.bchVerification.isEmpty()) {
+            Table paths=new Table("BCH verification methods","Method","Rounds");
+            r.bchVerification.forEach(paths::row);
+            all.add(paths);
+        }
         if (issues.rows.size()>1) all.add(issues);
+        if (!r.events.isEmpty()) {
+            Table events=new Table("Abnormal rounds · latest "+Math.min(r.events.size(),30)+" of "+r.events.size()+
+                    " (all in JSON)","Round","Completed","Outcome","Details");
+            for (var event:r.events.subList(Math.max(r.events.size()-30,0),r.events.size())) {
+                int i=0;
+                for (String line:event.details()) {
+                    boolean first=i++==0;
+                    events.row(first?event.round():"",first?time(r,event.finishedAt()):"",first?event.result():"",line);
+                }
+            }
+            all.add(events);
+        }
         return all;
     }
     static String text(Report r) {

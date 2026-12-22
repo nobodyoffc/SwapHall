@@ -91,7 +91,8 @@ final class BchProviders {
         }
         if (chair()) {
             var info=data(get(CHAIR,"stats"));
-            tips.add(new Head(number(info,"best_block_height"),info.get("best_block_hash").getAsString()));
+            // Keep each tip in the same slot as names(), including a replacement in slot zero.
+            tips.add(book()?1:0,new Head(number(info,"best_block_height"),info.get("best_block_hash").getAsString()));
         }
         require(tips.size()==2,"Need two BCH tips");
         return List.copyOf(tips);

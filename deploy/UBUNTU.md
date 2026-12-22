@@ -2,6 +2,38 @@
 
 Use the regular Ubuntu login account that owns the files. No wallet, recovery phrase, signing key or on-chain registration is needed to compare providers. The monitor makes real public queries and writes local SQLite observations. Trading, payment hints, uploads, signing, recharge and relay are disabled. The listener accepts GET only on IPv4 loopback. Do not make port 8787 public.
 
+## Upgrade a running monitor to Stage 1
+
+Keep the existing service, config, libraries and SQLite history. Only the two application JARs and their entries in SHA256SUMS change. The updater briefly restarts the user service. The current round can be interrupted. The last committed observations and retry time are retained. No signing, trading or automatic recharge is enabled.
+
+The development build produces a small swaphall-stage1.tar.gz and a matching .sha256 next to the full archive. On the Mac, from the package directory, substitute your own SSH login and host.
+
+```sh
+scp swaphall-stage1.tar.gz swaphall-stage1.tar.gz.sha256 SSH_USER@SERVER:
+```
+
+On Ubuntu log in as the ordinary owner of ~/swaphall-monitor. Keep the current monitor running. Run these commands without sudo. Compare the checksum with the Mac copy. The private temporary directory keeps the update separate from earlier extractions.
+
+```sh
+cd "$HOME" &&
+umask 077 &&
+sha256sum -c swaphall-stage1.tar.gz.sha256 &&
+update_dir=$(mktemp -d "$HOME/swaphall-update.XXXXXXXX") &&
+tar -xzf swaphall-stage1.tar.gz -C "$update_dir" &&
+cd "$update_dir/swaphall-stage1" &&
+python3 -B update.py --check &&
+python3 -B update.py
+```
+
+The check verifies the package, installed runtime libraries, service directory and settings. It reads the existing journal when present. A fresh /monitor response must have diagnosticsVersion 2, readOnly true, tradingEnabled false and the configured mode. STARTING can last until the persisted retry time. A PAUSED or FROZEN state is a monitoring result and will be preserved. A successful software restart says nothing about provider agreement.
+
+```sh
+curl -fsS http://127.0.0.1:8787/monitor | python3 -m json.tool
+java -jar "$HOME/swaphall-monitor/swaphall-report.jar" --data "$HOME/swaphall-monitor/data" --zone Asia/Shanghai
+```
+
+Use the configured port if different, and add --watch for WATCH reports. Keep the extracted update directory. If the new process cannot start or its endpoint fails the check, the updater attempts to restore the saved files and restart the earlier application. To revert later run `python3 -B update.py --rollback /path/to/saved-jars-directory` in that update directory, using the exact saved directory printed during installation. Rollback leaves all journal and configuration files in place. Never clear a freeze by deleting the data directory.
+
 ## First install
 
 From the development Mac, replace SSH_USER and SERVER with your Ubuntu login and host. Run `mvn package` and `python3 -B deploy/package.py` from the SwapHall checkout first. The package includes the Java application and its runtime dependencies.
@@ -78,11 +110,11 @@ Allowed intervals are 60–1800 seconds after each round. Choose a port from 102
 | FROZEN | A hash conflict, broken checkpoint or ledger integrity failure needs operator review. No automatic polling or reset, even on restart. |
 | STALE | The last successful sample aged beyond two intervals plus 30 seconds, or the clock moved behind it. The mobile feed is unavailable. |
 
-Always inspect `state`, `latest`, its timestamps and the two network traces. A running process by itself proves no coverage. Times are Unix seconds except elapsedMs. A reported gap of one or two heights requires the higher peer to agree on the lower height. BCH checks the complete block through the same pair. FCH checks the exact hash at that height. A shared block cannot establish which competing branch has consensus. In PROVIDERS mode the monitor samples tips only and makes no claim of continuous block history. The optional dealer mode supplies history and checks continuity.
+Always inspect `state`, `latest`, its timestamps and the two network traces. A running process by itself proves no coverage. Times are Unix seconds except elapsedMs. A reported gap of one or two heights requires the higher peer to agree on the lower height. In PROVIDERS, a higher BCHBlockExplorer tip uses block-index to fetch the hash at the lower height. A higher ActorForth tip uses one or two raw 80-byte headers. SwapHall rehashes each and follows its parent hash back to the lower tip. A higher Blockchair tip uses a bounded block summary at the lower height. Only matching hashes pass. These checks establish provider agreement, without verifying transaction inclusion or chain work. WATCH still checks full blocks, transactions and address histories. FCH checks the exact hash at the lower height. A shared block cannot establish which competing branch has consensus. In PROVIDERS mode the monitor samples tips only and makes no claim of continuous block history. The optional dealer mode supplies history and checks continuity.
 
 ## Costs and providers
 
-Allow DNS, outbound UDP 8500 with replies for fapi.freecash.org and fapi.cid.cash, and outbound HTTPS for BCHBlockExplorer, ActorForth and backup Blockchair. BCH response deadline is 20 seconds. Initial tips are requested concurrently. An availability error can substitute Blockchair for one unavailable provider. A disagreement cannot select a convenient third opinion.
+Allow DNS, outbound UDP 8500 with replies for fapi.freecash.org and fapi.cid.cash, and outbound HTTPS for BCHBlockExplorer, ActorForth and backup Blockchair. BCH response deadline is 20 seconds. Initial tips are requested concurrently. One unavailable primary can be replaced by Blockchair. The monitor also recognizes an explicit BCHBlockExplorer inSync=false or bestHeight behind its backend, and ActorForth initialblockdownload=true. Each requires a valid mainnet tip. Wrong network, malformed data, an index ahead of the node, a large gap or contradictory evidence cannot authorize replacement. Equal-height conflicting hashes freeze the monitor even when a peer says it is still syncing. Both surviving providers must validate the same cutoff. A second failure pauses or freezes the round.
 
 The normal PROVIDERS round uses one BASE search on each FCH peer and one HTTPS tip request on each BCH primary. At a 180-second interval, 480 normal rounds would mean 960 BASE queries and 960 BCH GETs a day. Actual rates depend on duration and retries. Gaps and address history can cost more. Per-round caps are eight BASE searches per FCH peer, 16 GETs per BCH primary and 12 for Blockchair. Query limits are not spending limits. Check permission and quotas before unattended use. A temporary FUDP identity is used without a wallet or automatic recharge. If public access is unavailable the monitor can pause.
 
@@ -123,6 +155,12 @@ The reader uses a single read-only SQLite transaction against data/providers-met
 * **Agreement** counts accepted pairs separately for FCH and BCH. Exact and verified lag are successful subsets. Conflicts are hash or checkpoint conflicts. The overall disagreement count follows the monitor and counts a round once for any height gap or freeze, including ledger freezes. Lower tip counts apply to the final pair. Backup use means Blockchair was queried. Failures on the replaced provider remain visible.
 * **Coverage** reflects recorded attempts. Passed includes WATCH catch-up. A start over 30 seconds past the prior scheduled retry is flagged. The service can be down between recorded attempts. No missing samples are counted as successes or extrapolated into daily totals.
 * **Usage** counts recorded calls including failed attempts. FAPI units are the reported charges, without a conversion to coins. Missing charges and unused latency values are shown as a dash in the tables and null in JSON.
+
+### Reading Stage 1 results
+
+The JSON report uses schemaVersion 2. Earlier rounds retain their totals and original errors. Only new records contribute to per-request timing. The operations table includes failed calls, grouped by host and TIP, HEADER, BLOCK, ADDRESS, TRANSACTION or CASH. FAPI setup and transport retries stay outside the query counts. A successful request can still fail the subsequent agreement check. The JSON operations map includes counts by outcome. The bchVerification map lists the final comparison methods used.
+
+The terminal and HTML reports show up to 30 recent abnormal rounds in chronological order. Use --json to read all recorded events within the selected window. Check the operation, outcome, provider, block heights and whether Blockchair was accepted. INDEX_BEHIND_NODE, INDEX_SYNCING and INITIAL_BLOCK_DOWNLOAD identify distinct synchronization conditions. HTTP_429, REQUEST_TIMEOUT and CONNECTION_FAILED identify different availability problems. A previous READ_FAILED_IllegalArgumentException stays unclassified. No provider payloads, request URLs, API keys or exception messages are stored in these details.
 
 ## Switch to dealer observation
 

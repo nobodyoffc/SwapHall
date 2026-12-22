@@ -36,6 +36,8 @@ final class BchCheck {
         int unavailableStatus;
         String lastProvider;
         int lastStatus;
+        String failureCode;
+        int attempts() { return bookRequests+actorRequests+chairRequests; }
         private final String token=System.getenv("BLOCKCHAIR_API_KEY");
         private static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
@@ -46,6 +48,9 @@ final class BchCheck {
             this.actorLimit=actorLimit;
         }
         @Override public JsonObject read(String url) throws IOException,InterruptedException {
+            lastStatus=0;
+            failureCode=null;
+            boolean rawHeader=url.startsWith(ACTOR+"blockchain/getBlockHeader/");
             if (url.startsWith(BOOK)) {
                 require(bookRequests<bookLimit,"BCHBlockExplorer request budget reached");
                 bookRequests++;
@@ -62,14 +67,15 @@ final class BchCheck {
             HttpRequest req = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(20))
                     .header("Accept","application/json").GET().build();
             lastProvider=req.uri().getHost();
-            lastStatus=0;
             HttpResponse<java.io.InputStream> response;
             try { response=client.send(req,HttpResponse.BodyHandlers.ofInputStream()); }
-            catch (javax.net.ssl.SSLException e) { throw new IOException(lastProvider+" TLS error"); }
-            catch (IOException e) { throw unavailable(); }
+            catch (javax.net.ssl.SSLException e) { failureCode="TLS_ERROR"; throw new IOException(lastProvider+" TLS error"); }
+            catch (HttpTimeoutException e) { failureCode="REQUEST_TIMEOUT"; throw unavailable(); }
+            catch (IOException e) { failureCode="CONNECTION_FAILED"; throw unavailable(); }
             try (var input = response.body()) {
                 int status = response.statusCode();
                 lastStatus=status;
+                if (status!=200) failureCode="HTTP_"+status;
                 if (status==408 || status==429 || status>=500) throw unavailable();
                 if (status != 200) throw new IOException(req.uri().getHost()+" HTTP "+status);
                 // ofInputStream returns as soon as headers arrive. Bound a stalled body too.
@@ -78,11 +84,24 @@ final class BchCheck {
                 },deadline-System.nanoTime(),TimeUnit.NANOSECONDS);
                 byte[] body;
                 try {
-                    body=input.readNBytes(MAX_BYTES+1);
-                    if (System.nanoTime()>=deadline) throw unavailable();
+                    int limit=rawHeader?1024:MAX_BYTES;
+                    try { body=input.readNBytes(limit+1); }
+                    catch (IOException e) {
+                        failureCode=System.nanoTime()>=deadline?"BODY_TIMEOUT":"BODY_INTERRUPTED";
+                        throw unavailable();
+                    }
+                    if (System.nanoTime()>=deadline) { failureCode="BODY_TIMEOUT"; throw unavailable(); }
+                    if (body.length>limit) {
+                        failureCode="RESPONSE_TOO_LARGE";
+                        throw new IOException("Oversize BCH response");
+                    }
                 } finally { timer.cancel(false); }
-                require(body.length <= MAX_BYTES,"Oversize provider response");
-                return JsonParser.parseString(new String(body,StandardCharsets.UTF_8)).getAsJsonObject();
+                var parsed=JsonParser.parseString(new String(body,StandardCharsets.UTF_8));
+                if (!rawHeader) return parsed.getAsJsonObject();
+                require(parsed.isJsonPrimitive() && parsed.getAsJsonPrimitive().isString(),"Expected raw BCH header");
+                var header=new JsonObject();
+                header.add("rawHeader",parsed);
+                return header;
             }
         }
         private BchProviders.Unavailable unavailable() {

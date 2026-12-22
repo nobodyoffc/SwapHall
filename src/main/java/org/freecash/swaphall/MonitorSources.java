@@ -1,6 +1,5 @@
 package org.freecash.swaphall;
 
-import com.google.gson.JsonObject;
 import java.util.*;
 import java.util.concurrent.*;
 import static org.freecash.swaphall.Model.*;
@@ -11,7 +10,10 @@ final class MonitorSources {
     record Chain(Head common,Window window) {}
     record Sample(String name,int requests,long elapsedMs,Long reportedCharge,Integer httpStatus,
                   Head tip,int failures) {}
+    record Operation(String provider,String kind,long elapsedMs,Integer httpStatus,String result) {}
     static final class Trace {
+        final List<Operation> operations=new ArrayList<>();
+        String replaced, verification, failureCode, failedOperation;
         final List<Sample> samples=new ArrayList<>();
         List<String> providers=List.of();
         Long gap;
@@ -67,10 +69,11 @@ final class MonitorSources {
         FchPeer(String host) { this.host=host; }
         void open(ReadSession session) throws Exception {
             client=session.connect("fudp://"+host+":8500",8);
+            client.monitorHost=host;
             check=new FchCheck(host,client);
         }
         Head head() throws Exception {
-            try { return tip=check.block(null); }
+            try { client.phase="TIP"; return tip=check.block(null); }
             catch (Exception e) { failures++; throw e; }
         }
         Sample sample() {
@@ -92,75 +95,22 @@ final class MonitorSources {
             Head left,right;
             try { left=get(l); }
             finally { right=get(r); }
+            a.client.phase=b.client.phase="HEADER";
             Head cutoff=common(left,right,trace,
                     h->(left.height()>right.height()?a:b).check.block(h));
+            a.client.phase=b.client.phase="BLOCK";
             return range(after,cutoff,FchHistory.MAX_BLOCKS,
                     end->new FchHistory(a.client,b.client,end).read(after,addresses));
         } finally {
+            if (a.client!=null) trace.operations.addAll(a.client.operations);
+            if (b.client!=null) trace.operations.addAll(b.client.operations);
             trace.samples.add(a.sample());
             trace.samples.add(b.sample());
-        }
-    }
-
-    // Each provider has a separate HTTP budget and independent counters. No URLs or keys are logged.
-    private static final class Peer {
-        final String name;
-        final Get http;
-        int requests, failures;
-        long nanos;
-        Head tip;
-        Peer(String name,Get http) { this.name=name; this.http=http; }
-        JsonObject read(String url) throws Exception {
-            long begin=System.nanoTime();
-            requests++;
-            try {
-                var obj=http.read(url);
-                if (url.equals(BOOK)) {
-                    var n=obj.getAsJsonObject("backend");
-                    tip=new Head(number(n,"blocks"),n.get("bestBlockHash").getAsString());
-                } else if (url.equals(ACTOR+"blockchain/getBlockchainInfo")) {
-                    tip=new Head(number(obj,"blocks"),obj.get("bestblockhash").getAsString());
-                } else if (url.equals(CHAIR+"stats")) {
-                    var n=data(obj);
-                    tip=new Head(number(n,"best_block_height"),n.get("best_block_hash").getAsString());
-                }
-                return obj;
-            } catch (Exception e) { failures++; throw e; }
-            finally { nanos+=System.nanoTime()-begin; }
-        }
-        Sample sample() {
-            return new Sample(name,requests,nanos/1_000_000,null,http instanceof Http h?h.lastStatus:null,tip,failures);
         }
     }
 
     static Chain bch(ExecutorService pool,Head after,Set<String> watches,Trace trace,
                      Get book,Get actor,Get backup) throws Exception {
-        Peer a=new Peer("BCHBlockExplorer",book), b=new Peer("ActorForth",actor), c=new Peer("Blockchair",backup);
-        String actorTip=ACTOR+"blockchain/getBlockchainInfo";
-        var first=pool.submit(()->a.read(BOOK));
-        var second=pool.submit(()->b.read(actorTip));
-        Get prefetched=url->{
-            if (url.equals(BOOK)) return get(first);
-            if (url.equals(actorTip)) return get(second);
-            return (url.startsWith(BOOK)?a:url.startsWith(ACTOR)?b:c).read(url);
-        };
-        try {
-            return BchProviders.verified(prefetched,p->{
-                trace.providers=p.names();
-                trace.gap=null;
-                trace.common=null;
-                List<Head> pair=p.heads();
-                Head cutoff=common(pair.get(0),pair.get(1),trace,
-                        h->BchHistory.checkedBlock(p,h,Set.of(),new HashMap<>()).head());
-                return range(after,cutoff,BchHistory.MAX_BLOCKS,
-                        end->new BchHistory(prefetched,end).readPair(p,after,watches));
-            });
-        } finally {
-            // A rejected first response must not leave an outstanding read across rounds.
-            for (var f:List.of(first,second)) try { f.get(); } catch (ExecutionException ignored) {}
-            trace.samples.add(a.sample());
-            trace.samples.add(b.sample());
-            if (c.requests>0) trace.samples.add(c.sample());
-        }
+        return new BchMonitor(trace,book,actor,backup).read(pool,after,watches);
     }
 }

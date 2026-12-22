@@ -14,6 +14,7 @@ main = project / "target/swaphall.jar"
 with zipfile.ZipFile(main) as z:
     manifest = z.read("META-INF/MANIFEST.MF").decode().replace("\r\n ", "")
     assert "org/freecash/swaphall/Monitor.class" in z.namelist()
+    assert "org/freecash/swaphall/BchMonitor.class" in z.namelist()
 libs = manifest.split("Class-Path: ")[1].splitlines()[0].split()
 assert libs and all(re.fullmatch(r"lib/[a-zA-Z0-9._+-]+\.jar", lib) for lib in libs)
 report = project / "target/swaphall-report.jar"
@@ -56,3 +57,20 @@ if report.resolve()!=standalone.resolve():
 checksum=hashlib.sha256(standalone.read_bytes()).hexdigest()
 (out/(report.name+".sha256")).write_text(checksum+"  "+report.name+"\n")
 print(standalone,checksum)
+
+# Upgrade the two JARs without replacing local configuration, systemd settings or journals.
+patch=out/"swaphall-stage1.tar.gz"
+parts={"swaphall.jar":main.read_bytes(),"swaphall-report.jar":report.read_bytes(),
+       "update.py":(project/"deploy/update.py").read_bytes(),
+       "UBUNTU.md":(project/"deploy/UBUNTU.md").read_bytes(),
+       "RUNTIME.sha256":"".join(line for line in checks if line[66:].startswith("lib/")).encode()}
+parts["SHA256SUMS"]="".join(hashlib.sha256(raw).hexdigest()+"  "+name+"\n" for name,raw in parts.items()).encode()
+with tarfile.open(patch,"w:gz") as bundle:
+    for name,raw in parts.items():
+        entry=tarfile.TarInfo("swaphall-stage1/"+name)
+        entry.mode=0o600
+        entry.size=len(raw)
+        bundle.addfile(entry,io.BytesIO(raw))
+digest=hashlib.sha256(patch.read_bytes()).hexdigest()
+(out/(patch.name+".sha256")).write_text(digest+"  "+patch.name+"\n")
+print(patch,digest)

@@ -43,6 +43,8 @@ final class ReadSession implements AutoCloseable {
         int failedQueries;
         long queryNanos;
         long reportedCharge;
+        String monitorHost, phase;
+        final List<MonitorSources.Operation> operations=new ArrayList<>();
 
         Metered(FudpNode node,FapiClient peer,int limit) {
             super(node,peer.getServicePeerId(),peer.getServiceSid(),8,null);
@@ -53,6 +55,7 @@ final class ReadSession implements AutoCloseable {
             if (!"base.search".equals(api) || !Set.of("cash","block").contains(query.getEntity())
                     || queries>=limit) throw new IllegalStateException("Outside read-only budget");
             queries++;
+            int before=failedQueries;
             long start=System.nanoTime();
             FapiResponse response;
             try {
@@ -60,7 +63,13 @@ final class ReadSession implements AutoCloseable {
                 if (response==null || response.getCode()==null ||
                         response.getCode()!=fapi.FapiCode.SUCCESS && !FapiSource.countedEmpty(response)) failedQueries++;
             } catch (RuntimeException e) { failedQueries++; throw e; }
-            finally { queryNanos+=System.nanoTime()-start; }
+            finally {
+                long elapsed=System.nanoTime()-start;
+                queryNanos+=elapsed;
+                if (monitorHost!=null) operations.add(new MonitorSources.Operation(monitorHost,
+                        "cash".equals(query.getEntity())?"CASH":phase,elapsed/1_000_000,null,
+                        failedQueries==before?"OK":"FAPI_QUERY_FAILED"));
+            }
             if (response!=null && response.getCharged()!=null)
                 reportedCharge=Math.addExact(reportedCharge,response.getCharged());
             return response;

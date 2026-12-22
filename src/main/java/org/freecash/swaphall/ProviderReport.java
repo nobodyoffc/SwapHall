@@ -120,7 +120,7 @@ public final class ProviderReport {
                         throw new Invalid("Journal clock is inconsistent. Check the server time.");
                     if (report.oldestRetainedAt==null) report.oldestRetainedAt=finish;
                     if (finish>=report.from && finish<report.untilExclusive)
-                        report.record(round,previousDue>0?Math.max(0,start-previousDue):0);
+                        report.record(n,round,previousDue>0?Math.max(0,start-previousDue):0);
                     previousFinished=finish;
                     previousDue=number(round,"retryAfter");
                 }
@@ -262,8 +262,25 @@ public final class ProviderReport {
         }
     }
 
+    static final class OperationStats {
+        final Times time=new Times();
+        final Map<String,Integer> outcomes=new TreeMap<>();
+        int failures;
+        void add(long ms,String code) {
+            time.add(ms);
+            outcomes.merge(code,1,Integer::sum);
+            if (!code.equals("OK")) failures++;
+        }
+    }
+    record Event(long round,long finishedAt,String result,List<String> details) {}
+    private static String label(JsonObject row,String key) {
+        String value=row.get(key).getAsString();
+        check(value.matches("[a-zA-Z0-9_]{1,120}"));
+        return value;
+    }
+
     static final class Report {
-        final int schemaVersion=1;
+        final int schemaVersion=2;
         final boolean readOnly=true, tradingEnabled=false;
         final String mode,zone;
         final long asOf,from,untilExclusive,lifetimeRounds,lastSuccess,retryAfter;
@@ -279,6 +296,10 @@ public final class ProviderReport {
         final Map<String,Provider> providers=new LinkedHashMap<>();
         final Map<String,Day> days=new TreeMap<>();
         final List<String> notes=new ArrayList<>();
+        final Map<String,Map<String,OperationStats>> operations=new TreeMap<>();
+        final Map<String,Integer> bchVerification=new TreeMap<>();
+        final List<Event> events=new ArrayList<>();
+        int legacyRounds;
 
         Report(Options o,long now,JsonObject stats) {
             mode=o.watch?"WATCH":"PROVIDERS";
@@ -301,7 +322,51 @@ public final class ProviderReport {
             for (var network:List.of(FCH,BCH)) for (String name:network) providers.put(name,new Provider());
         }
 
-        void record(JsonObject round,long delay) {
+        private void detail(JsonObject trace,boolean isBch,List<String> details) {
+            var names=isBch?BCH:FCH;
+            boolean timed=trace.has("operations") && !trace.getAsJsonArray("operations").isEmpty();
+            String chain=isBch?"BCH":"FCH";
+            String verification=trace.has("verification")?label(trace,"verification"):null;
+            if (isBch && verification!=null) bchVerification.merge(verification,1,Integer::sum);
+            if (trace.has("issue")) details.add(chain+" "+(trace.has("failedOperation")?
+                    label(trace,"failedOperation")+" ":"")+label(trace,"issue"));
+            StringJoiner tips=new StringJoiner(", ");
+            boolean backup=false;
+            Map<String,Long> counts=new HashMap<>();
+            for (var s:trace.getAsJsonArray("samples")) {
+                var row=s.getAsJsonObject();
+                String name=row.get("name").getAsString();
+                check(names.contains(name));
+                if (name.equals("Blockchair")) backup=true;
+                counts.put(name,number(row,"requests"));
+                if (row.has("tip")) tips.add(name+" "+number(row.getAsJsonObject("tip"),"height"));
+                if (!timed && number(row,"failures")>0) details.add(name+" recorded failure");
+            }
+            if (timed) {
+                for (var v:trace.getAsJsonArray("operations")) {
+                    var call=v.getAsJsonObject();
+                    String name=call.get("provider").getAsString();
+                    check(counts.containsKey(name));
+                    counts.merge(name,-1L,Long::sum);
+                    String kind=label(call,"kind"), result=label(call,"result");
+                    operations.computeIfAbsent(name,k->new TreeMap<>()).computeIfAbsent(kind,k->new OperationStats())
+                            .add(number(call,"elapsedMs"),result);
+                    if (!result.equals("OK")) details.add(name+" "+kind+" "+result);
+                }
+                check(counts.values().stream().allMatch(count->count==0));
+            }
+            if (backup) {
+                String dropped=trace.has("replaced")?trace.get("replaced").getAsString():null;
+                check(dropped==null || BCH.contains(dropped));
+                details.add("Blockchair "+(trace.has("issue")?"failed":"accepted")+
+                        (dropped==null?"":" in place of "+dropped));
+            }
+            long gap=trace.has("gap")?number(trace,"gap"):0;
+            if (gap>0) details.add(chain+" gap "+gap+(verification==null?"":" "+verification));
+            if ((gap>0 || trace.has("issue")) && tips.length()>0) details.add(tips.toString());
+        }
+
+        void record(long n,JsonObject round,long delay) {
             long finish=number(round,"finishedAt");
             if (firstFinishedAt==null) firstFinishedAt=finish;
             lastFinishedAt=finish;
@@ -318,6 +383,14 @@ public final class ProviderReport {
             int previouslyAccepted=fch.accepted+bch.accepted;
             boolean left=fch.include(round.getAsJsonObject("fch"),providers,FCH,day);
             boolean right=bch.include(round.getAsJsonObject("bch"),providers,BCH,day);
+            var details=new ArrayList<String>();
+            var bchTrace=round.getAsJsonObject("bch");
+            if (!bchTrace.has("operations") || bchTrace.getAsJsonArray("operations").isEmpty()) legacyRounds++;
+            detail(round.getAsJsonObject("fch"),false,details);
+            detail(bchTrace,true,details);
+            if (delay>30) details.add("Late start by "+delay+" s");
+            if (details.isEmpty() && outcome.equals("FROZEN")) details.add("Ledger freeze");
+            if (!details.isEmpty() || outcome.equals("PAUSED")) events.add(new Event(n,finish,outcome,details));
             if (outcome.equals("PAUSED")) paused++;
             else if (outcome.equals("FROZEN")) frozenRounds++;
             else {
@@ -338,6 +411,7 @@ public final class ProviderReport {
             if (retainedRounds>0) latestRecordedAt=latest;
             if (frozen) notes.add("Journal frozen. Operator review is required.");
             if (rounds==0) notes.add("No recorded rounds in this window.");
+            if (legacyRounds>0) notes.add(legacyRounds+" rounds lack per-operation details. Their original totals are included.");
             if (oldestRetainedAt!=null && oldestRetainedAt>from) notes.add(lifetimeRounds>retainedRounds
                     ?"Earlier rounds were pruned. The selected window may be incomplete."
                     :"Monitoring began inside or after this window. Only recorded rounds are counted.");
@@ -350,6 +424,7 @@ public final class ProviderReport {
             if (rounds>0 && rounds<20) notes.add("Small sample. The 95th percentile can equal the maximum.");
             successPct=percent(successful,rounds);
             providers.values().forEach(Provider::finish);
+            operations.values().forEach(byKind->byKind.values().forEach(op->op.time.finish()));
             roundTime.finish();
         }
     }
