@@ -1,0 +1,221 @@
+package org.freecash.swaphall;
+
+import com.google.gson.JsonObject;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
+import java.sql.SQLException;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import static org.freecash.swaphall.Model.*;
+import static org.freecash.swaphall.MonitorSources.*;
+import static org.freecash.swaphall.MonitorStore.*;
+
+/** Continuous public monitoring. No wallet, credentials for signing, relay or provider recharge. */
+final class Monitor implements AutoCloseable {
+    enum Mode { PROVIDERS, WATCH }
+    record Settings(Mode mode,int intervalSeconds,int port) {
+        Settings {
+            require(mode!=null && intervalSeconds>=60 && intervalSeconds<=1800
+                    && port>=1024 && port<=65535,"Invalid monitor settings");
+        }
+    }
+    record Round(long startedAt,long finishedAt,long elapsedMs,String result,Trace fch,Trace bch,
+                 Status checkpoint,long retryAfter) {}
+    record Health(String mode,boolean tradingEnabled,boolean readOnly,boolean serving,
+                  String state,JsonObject latest,Totals totals,Map<String,Usage> providers) {}
+    interface Fetch { Chain read(Network network,Head after,Set<String> watches,Trace trace) throws Exception; }
+    private final Settings settings;
+    private final MonitorStore store;
+    private final Ledger ledger;
+    private final Clock clock;
+    private final ExecutorService pool=Executors.newFixedThreadPool(6,r->{
+        var thread=new Thread(r,"swaphall-read");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private volatile Health health;
+    private volatile boolean stopping;
+
+    Monitor(Settings settings,MonitorStore store,Ledger ledger,Clock clock) throws SQLException {
+        this.settings=settings;
+        this.store=store;
+        this.ledger=ledger;
+        this.clock=clock;
+        require((ledger!=null)==(settings.mode()==Mode.WATCH),"Wrong monitor binding");
+        var totals=store.totals();
+        boolean frozen=totals.frozen() || ledger!=null && ledger.status().coverage()==Coverage.FORK;
+        health=new Health(settings.mode().name(),false,true,false,frozen?"FROZEN":"STARTING",
+                store.last(),totals,store.usage());
+    }
+
+    Health health() {
+        var h=health;
+        long age=now()-h.totals().lastSuccess();
+        boolean sampled=h.serving() || h.state().equals("PROVIDERS_OK") || h.state().equals("CATCHING_UP");
+        return sampled && (age<0 || age>2L*settings.intervalSeconds()+30)
+                ? new Health(h.mode(),false,true,false,"STALE",h.latest(),h.totals(),h.providers()):h;
+    }
+    long now() { return clock.instant().getEpochSecond(); }
+
+    private Chain live(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
+        if (network==Network.FCH) return fch(pool,after,watches,trace);
+        return bch(pool,after,watches,trace,new BchCheck.Http(16,0,0),new BchCheck.Http(0,16,0),
+                new BchCheck.Http(0,0,12));
+    }
+    private Chain fetch(Fetch source,Network network,Tips start,Trace trace) {
+        try {
+            Head anchor=start==null?null:start.get(network);
+            var out=source.read(network,anchor,ledger==null?Set.of():ledger.config().watches(network).keySet(),trace);
+            Objects.requireNonNull(out.common());
+            if (anchor!=null) {
+                out.window().verify(anchor);
+                require(out.window().tip().height()<=out.common().height(),"Outside observed history");
+            }
+            return out;
+        } catch (Fork | Conflict | BlockConflict e) { trace.issue="HASH_CONFLICT"; }
+        catch (Behind e) { trace.issue="BEHIND_CHECKPOINT"; }
+        catch (Lag e) { trace.issue="PROVIDER_LAG"; }
+        catch (Exception e) { trace.issue="READ_FAILED_"+e.getClass().getSimpleName(); }
+        return null;
+    }
+
+    static long delay(int interval,int failures) {
+        return Math.min(1800L,(long)interval << Math.min(failures,5));
+    }
+    /** The two network tasks are joined before the only ledger write. No overlapping rounds. */
+    synchronized Health poll(Fetch sources) throws Exception {
+        var previous=health.totals();
+        if (stopping || health.state().equals("FROZEN") || now()<previous.retryAfter()) return health();
+        Tips start=ledger==null?null:ledger.status().tips();
+        Trace left=new Trace(), right=new Trace();
+        long started=now(), nanos=System.nanoTime();
+        var a=pool.submit(()->fetch(sources,Network.FCH,start,left));
+        var b=pool.submit(()->fetch(sources,Network.BCH,start,right));
+        Chain fch=a.get(), bch=b.get();
+        if (stopping) return health();
+        boolean freeze="HASH_CONFLICT".equals(left.issue) || "HASH_CONFLICT".equals(right.issue);
+        String result;
+        // Suppress the mobile feed while a new checkpoint is being published.
+        if (ledger!=null) health=new Health("WATCH",false,true,false,"COMMITTING",health.latest(),previous,health.providers());
+        if (fch==null || bch==null) {
+            if (ledger!=null) ledger.fail(freeze);
+            result=freeze?"FROZEN":"PAUSED";
+        } else if (ledger==null) result="PROVIDERS_OK";
+        else {
+            try {
+                ledger.commit(start,fch.window(),bch.window());
+                result=ledger.status().tips().equals(new Tips(fch.common(),bch.common()))?"CURRENT":"CATCHING_UP";
+            } catch (IllegalArgumentException | ArithmeticException | Fork e) {
+                ledger.fail(true);
+                freeze=true;
+                result="FROZEN";
+            }
+        }
+        boolean ok=!freeze && fch!=null && bch!=null;
+        int failed=ok?0:previous.consecutiveFailures()+1;
+        boolean disagree=freeze || left.gap!=null && left.gap>0 || right.gap!=null && right.gap>0;
+        long finished=now();
+        var totals=new Totals(previous.rounds()+1,previous.failures()+(ok?0:1),
+                previous.conflicts()+(freeze?1:0),previous.disagreements()+(disagree?1:0),
+                ok?finished:previous.lastSuccess(),failed,freeze?0:finished+delay(settings.intervalSeconds(),failed),freeze);
+        var record=new Round(started,finished,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-nanos),
+                result,left,right,ledger==null?null:ledger.status(),totals.retryAfter());
+        store.save(totals,record);
+        health=new Health(settings.mode().name(),false,true,result.equals("CURRENT"),result,
+                JSON.toJsonTree(record).getAsJsonObject(),totals,store.usage());
+        return health();
+    }
+
+    static Settings readSettings(Path dir) throws Exception {
+        var json=AuditArchive.read(dir.resolve("monitor.json"),JsonObject.class);
+        require(json.keySet().equals(Set.of("mode","intervalSeconds","port"))
+                && json.getAsJsonPrimitive("intervalSeconds").isNumber()
+                && json.getAsJsonPrimitive("port").isNumber(),"Wrong monitor fields");
+        return JSON.fromJson(json,Settings.class);
+    }
+    static Config readWatch(Path dir) throws Exception {
+        var input=AuditArchive.read(dir.resolve("hall.json"),JsonObject.class);
+        require(input.keySet().equals(Set.of("hallId","allowedOwners","start","dealers")),"Unexpected hall fields");
+        for (var element:input.getAsJsonArray("dealers")) {
+            var dealer=element.getAsJsonObject();
+            require(dealer.keySet().equals(Set.of("sid","owner","swapHallId","revision","swapBps","hallBps","fch","bch"))
+                    && dealer.getAsJsonPrimitive("swapBps").isNumber()
+                    && dealer.getAsJsonPrimitive("hallBps").isNumber(),"Missing dealer fields");
+            for (String asset:List.of("fch","bch")) {
+                var side=dealer.getAsJsonObject(asset);
+                require(side.keySet().equals(Set.of("dealer","vault","recovery","openingDealer","openingVault",
+                        "openingRecovery","confirmations","refundFee")),"Missing side fields");
+                for (String field:List.of("openingDealer","openingVault","openingRecovery","confirmations","refundFee"))
+                    require(side.getAsJsonPrimitive(field).isNumber(),"Missing integer balance or terms");
+                var block=input.getAsJsonObject("start").getAsJsonObject(asset);
+                require(block.keySet().equals(Set.of("height","hash")) && block.getAsJsonPrimitive("height").isNumber(),
+                        "Missing starting checkpoint");
+            }
+        }
+        var config=JSON.fromJson(input,Config.class);
+        for (Dealer dealer:config.dealers()) require(RegistrationCheck.pairedAddresses(dealer),
+                "Watch roles must be paired public FCH and BCH addresses");
+        return config;
+    }
+    static void start(Path config,Path data,boolean once) throws Exception {
+        Settings settings=readSettings(config);
+        Config watch=settings.mode()==Mode.WATCH?readWatch(config):null;
+        Files.createDirectories(data);
+        String name=watch==null?"providers":"watch";
+        String binding=digest("monitor/1|"+settings.mode()+"|"+JSON.toJson(watch));
+        Map<String,String> tokens=Map.of();
+        String token=System.getenv("SWAPHALL_DEALER_TOKEN");
+        if (watch!=null && token!=null) {
+            String sid=System.getenv("SWAPHALL_DEALER_SID");
+            if (sid==null && watch.dealers().size()==1) sid=watch.dealers().get(0).sid();
+            require(sid!=null,"Choose a dealer SID");
+            watch.dealer(sid);
+            tokens=Map.of(sid,token);
+        }
+        boolean success=true;
+        try (var file=FileChannel.open(data.resolve("monitor.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
+             var lock=file.tryLock()) {
+            require(lock!=null,"Another monitor owns this data directory");
+            Path ledgerPath=data.resolve("watch.db");
+            Path statsPath=data.resolve(name+"-metrics.db");
+            if (watch!=null) require(Files.exists(ledgerPath)==Files.exists(statsPath),
+                    "Incomplete monitor database set. Preserve it for review.");
+            try (var store=new MonitorStore(statsPath,binding);
+                 var db=watch==null?null:new Ledger(ledgerPath,watch,true);
+                 var monitor=new Monitor(settings,store,db,Clock.systemUTC())) {
+                if (once) {
+                    var status=monitor.poll(monitor::live);
+                    System.out.println(JSON.toJson(status));
+                    success=Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP").contains(status.state());
+                } else monitor.loop(tokens);
+            }
+        }
+        if (!success) System.exit(1);
+    }
+
+    private void loop(Map<String,String> tokens) throws Exception {
+        CountDownLatch shutdown=new CountDownLatch(1), done=new CountDownLatch(1);
+        Thread hook=new Thread(()->{
+            stopping=true;
+            shutdown.countDown();
+            try { done.await(25,TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        });
+        try (var http=new HallHttp(ledger,settings.port(),tokens,Clock.systemUTC(),this::health)) {
+            Runtime.getRuntime().addShutdownHook(hook);
+            http.start();
+            System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
+            while (!stopping) {
+                var status=poll(this::live);
+                System.out.println(JSON.toJson(status));
+                if (status.state().equals("FROZEN")) { shutdown.await(); break; }
+                long wait=Math.max(1,status.totals().retryAfter()-now());
+                shutdown.await(wait,TimeUnit.SECONDS);
+            }
+        } finally {
+            done.countDown();
+            try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
+        }
+    }
+    @Override public void close() { pool.shutdownNow(); }
+}

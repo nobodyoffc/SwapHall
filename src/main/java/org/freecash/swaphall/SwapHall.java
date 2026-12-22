@@ -1,0 +1,129 @@
+package org.freecash.swaphall;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.concurrent.*;
+
+import static org.freecash.swaphall.Model.*;
+
+/** Local captures by default. The explicit live check cannot write orders or submit transactions. */
+public final class SwapHall {
+    private SwapHall() {}
+
+    public static void main(String[] args) throws Exception {
+        if (System.getProperty("logback.configurationFile") == null)
+            System.setProperty("logback.configurationFile","swaphall-logback.xml");
+        if (args.length>0 && "--report".equals(args[0])) {
+            ProviderReport.main(java.util.Arrays.copyOfRange(args,1,args.length));
+            return;
+        }
+        if (args.length==2 && "--check-monitor".equals(args[0])) {
+            var dir=Path.of(args[1]);
+            var settings=Monitor.readSettings(dir);
+            if (settings.mode()==Monitor.Mode.WATCH) Monitor.readWatch(dir);
+            System.out.println("Read-only configuration valid for "+settings.mode()+" on 127.0.0.1:"+settings.port());
+            return;
+        }
+        if (args.length==3 && ("--monitor".equals(args[0]) || "--monitor-once".equals(args[0]))) {
+            Monitor.start(Path.of(args[1]),Path.of(args[2]),args[0].equals("--monitor-once"));
+            return;
+        }
+        if ((args.length==4 || args.length==5) && "--audit".equals(args[0])) {
+            EvidenceAudit.run(args);
+            return;
+        }
+        if (args.length == 1 && "--live-check".equals(args[0])) {
+            java.util.Map<String,Object> results = new java.util.LinkedHashMap<>();
+            results.put("tradingEnabled",false);
+            results.put("mode","READ_ONLY_SAMPLE");
+            boolean success=true;
+            try { results.put("fch", FchCheck.live()); }
+            catch (Exception e) { success=false; results.put("fchError",summary(e)); }
+            try { results.put("bch", BchCheck.live()); }
+            catch (Exception e) { success=false; results.put("bchError",summary(e)); }
+            System.out.println(JSON.toJson(results));
+            if (!success) System.exit(1);
+            return;
+        }
+        if (args.length==5 && args[0].equals("--observe-once")) {
+            Config config=JSON.fromJson(Files.readString(Path.of(args[1]).resolve("hall.json")),Config.class);
+            Path path=Path.of(args[2]).toAbsolutePath();
+            Files.createDirectories(path.getParent());
+            if (!Observation.run(config,path,Long.parseLong(args[3]),Long.parseLong(args[4]))) System.exit(1);
+            return;
+        }
+        boolean replay = args.length > 0 && args[0].equals("--serve-observations");
+        if (args.length < 3 || args.length > 4 || !(replay || args[0].equals("--once") || args[0].equals("--serve"))) {
+            System.err.println("       java -jar target/swaphall.jar --report --help");
+            System.err.println("       java -jar target/swaphall.jar --monitor|--monitor-once configDir dataDir");
+            System.err.println("       java -jar target/swaphall.jar --serve-observations configDir data/watch.db [port]");
+            System.err.println("       java -jar target/swaphall.jar --live-check");
+            System.err.println("       java -jar target/swaphall.jar --audit policy.json a.json b.json [8788]");
+            System.err.println("       java -jar target/swaphall.jar --observe-once configDir data/watch.db fchThrough bchThrough");
+            System.err.println("Usage: java -jar target/swaphall.jar --once|--serve examples data/hall.db [port]");
+            System.exit(2);
+        }
+        Path dir = Path.of(args[1]);
+        Path db = Path.of(args[2]).toAbsolutePath();
+        Config config = JSON.fromJson(Files.readString(dir.resolve("hall.json")),Config.class);
+        if (!replay) Files.createDirectories(db.getParent());
+        try (Ledger ledger = replay ? Ledger.replay(db,config) : new Ledger(db,config)) {
+            HallScanner scanner = replay ? null : new HallScanner(ledger,
+                    new FileSource(dir.resolve("fch.json"),config.start().fch()),
+                    new FileSource(dir.resolve("bch.json"),config.start().bch()));
+            Status initial = replay ? ledger.status() : scanner.scan();
+            if (args[0].equals("--once")) {
+                System.out.println(JSON.toJson(Map.of("status",initial,"dealers",ledger.listings())));
+                if (initial.coverage() != Coverage.COMPLETE) throw new IllegalStateException("Incomplete capture");
+                return;
+            }
+            int port = args.length == 4 ? Integer.parseInt(args[3]) : 8787;
+            String token = System.getenv("SWAPHALL_DEALER_TOKEN");
+            String sid = System.getenv("SWAPHALL_DEALER_SID");
+            if (token != null && sid == null) {
+                require(config.dealers().size()==1,"Choose the authenticated dealer SID");
+                sid=config.dealers().get(0).sid();
+            }
+            Map<String,String> tokens = token == null ? Map.of() : Map.of(sid,token);
+            serve(ledger,scanner,port,tokens);
+        }
+    }
+
+    private static String summary(Exception e) {
+        String type=e.getClass().getSimpleName();
+        return e instanceof IllegalArgumentException || e instanceof java.io.IOException
+                ? type+" "+e.getMessage() : type;
+    }
+
+    private static void serve(Ledger ledger, HallScanner scanner, int port, Map<String,String> tokens)
+            throws Exception {
+        try (HallHttp http = new HallHttp(ledger,port,tokens)) {
+            ScheduledExecutorService scans = Executors.newSingleThreadScheduledExecutor();
+            CountDownLatch stopped = new CountDownLatch(1);
+            CountDownLatch closed = new CountDownLatch(1);
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                stopped.countDown();
+                try { closed.await(5,TimeUnit.SECONDS); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }));
+            try {
+                http.start();
+                System.out.println("SwapHall " + (ledger.isReplay() ? "historical replay" : "capture")
+                        + " at http://127.0.0.1:" + http.port()
+                        + " | trading disabled | dealer feed " + (tokens.isEmpty() ? "disabled" : "authenticated"));
+                if (scanner != null) scans.scheduleWithFixedDelay(() -> {
+                    try { scanner.scan(); }
+                    catch (Exception e) {
+                        System.err.println("Database unavailable. Stopping.");
+                        stopped.countDown();
+                    }
+                },5,5,TimeUnit.SECONDS);
+                stopped.await();
+            } finally {
+                scans.shutdownNow();
+                closed.countDown();
+            }
+        }
+    }
+}

@@ -1,0 +1,89 @@
+{
+  "anchor": {
+    "height": 99,
+    "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+  },
+  "tip": {
+    "height": 102,
+    "hash": "4444444444444444444444444444444444444444444444444444444444444444"
+  },
+  "frames": [
+    {
+      "block": {
+        "height": 100,
+        "hash": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "parent": "1111111111111111111111111111111111111111111111111111111111111111",
+      "time": 1000,
+      "transactions": [
+        {
+          "txid": "eccc5e222a07971e246d3581b0b99cb8442085a14e06d85ee0e5f3641811fb60",
+          "position": 1,
+          "inputs": [],
+          "outputs": [
+            {
+              "index": 0,
+              "address": "demo-fch-dealer",
+              "amount": 100000000000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "block": {
+        "height": 101,
+        "hash": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "parent": "2222222222222222222222222222222222222222222222222222222222222222",
+      "time": 1180,
+      "transactions": [
+        {
+          "txid": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "position": 2,
+          "inputs": [],
+          "outputs": [
+            {
+              "index": 0,
+              "address": "demo-fch-vault",
+              "amount": 250000000
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "block": {
+        "height": 102,
+        "hash": "4444444444444444444444444444444444444444444444444444444444444444"
+      },
+      "parent": "3333333333333333333333333333333333333333333333333333333333333333",
+      "time": 1230,
+      "transactions": [
+        {
+          "txid": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "position": 4,
+          "inputs": [
+            {
+              "index": 0,
+              "address": "demo-fch-dealer",
+              "amount": 100000000000
+            }
+          ],
+          "outputs": [
+            {
+              "index": 1,
+              "address": "demo-fch-dealer",
+              "amount": 10000000000
+            },
+            {
+              "index": 0,
+              "address": "demo-fch-vault",
+              "amount": 89999999000
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

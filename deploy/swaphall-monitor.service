@@ -1,0 +1,22 @@
+[Unit]
+Description=SwapHall FCH and BCH read-only monitor
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=exec
+WorkingDirectory=%h/swaphall-monitor
+ExecStartPre=/usr/bin/java -jar swaphall.jar --check-monitor config
+ExecStart=/usr/bin/java -Xms32m -Xmx384m -Djava.awt.headless=true -jar swaphall.jar --monitor config data
+EnvironmentFile=-%h/swaphall-monitor/config/monitor.env
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=60s
+TimeoutStopSec=40s
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=swaphall-monitor
+
+[Install]
+WantedBy=default.target

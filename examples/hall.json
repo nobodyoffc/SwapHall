@@ -1,0 +1,46 @@
+{
+  "hallId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "allowedOwners": [
+    "demo-owner"
+  ],
+  "start": {
+    "fch": {
+      "height": 99,
+      "hash": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "bch": {
+      "height": 199,
+      "hash": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  },
+  "dealers": [
+    {
+      "sid": "2678bf082ba61d9c6a9923689ced793b8e6932a916653a395d5d75a831bb1931",
+      "owner": "demo-owner",
+      "swapHallId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "swapBps": 20,
+      "hallBps": 5,
+      "fch": {
+        "dealer": "demo-fch-dealer",
+        "vault": "demo-fch-vault",
+        "recovery": "demo-fch-recovery",
+        "openingDealer": 1000000000000,
+        "openingVault": 9000000000000,
+        "openingRecovery": 0,
+        "confirmations": 2,
+        "refundFee": 1000
+      },
+      "bch": {
+        "dealer": "demo-bch-dealer",
+        "vault": "demo-bch-vault",
+        "recovery": "demo-bch-recovery",
+        "openingDealer": 200000000,
+        "openingVault": 800000000,
+        "openingRecovery": 0,
+        "confirmations": 2,
+        "refundFee": 500
+      }
+    }
+  ]
+}

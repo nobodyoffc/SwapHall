@@ -1,0 +1,5 @@
+{
+  "mode": "PROVIDERS",
+  "intervalSeconds": 180,
+  "port": 8787
+}

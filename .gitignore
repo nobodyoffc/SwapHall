@@ -1,0 +1,16 @@
+target/
+.idea/
+*.iml
+data/
+logs/
+.env
+*.db
+*.db-*
+*.sqlite*
+.DS_Store
+/config/
+*.env
+.env.*
+*.log
+__pycache__/
+*.pyc

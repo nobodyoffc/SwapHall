@@ -1,0 +1,79 @@
+package org.freecash.swaphall;
+
+import data.apipData.Fcdsl;
+import fapi.client.FapiClient;
+import fapi.message.FapiResponse;
+import fudp.node.FudpNode;
+import fudp.node.NodeConfig;
+
+import java.io.IOException;
+import java.nio.file.*;
+import java.security.SecureRandom;
+import java.util.*;
+
+/** One temporary transport identity shared by both peers. No wallet settings or recharge. */
+final class ReadSession implements AutoCloseable {
+    private final byte[] key = new byte[32];
+    private final Path dir;
+    private final FudpNode node;
+
+    ReadSession() throws IOException {
+        new SecureRandom().nextBytes(key);
+        dir = Files.createTempDirectory("swaphall-fudp-");
+        NodeConfig cfg = new NodeConfig().setPort(0).setDataDir(dir.toString())
+                .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(8000);
+        node = new FudpNode(key,cfg);
+        node.start();
+    }
+
+    FapiClient connect(String url) throws IOException {
+        return connect(url,4);
+    }
+
+    Metered connect(String url,int limit) throws IOException {
+        if (limit<1 || limit>8) throw new IllegalArgumentException("Invalid query budget");
+        FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
+        if (connected == null) throw new IOException("FUDP handshake failed");
+        return new Metered(node,connected,limit);
+    }
+
+    static final class Metered extends FapiClient {
+        private final int limit;
+        int queries;
+        int failedQueries;
+        long queryNanos;
+        long reportedCharge;
+
+        Metered(FudpNode node,FapiClient peer,int limit) {
+            super(node,peer.getServicePeerId(),peer.getServiceSid(),8,null);
+            this.limit=limit;
+            if (getAutoRechargeManager()!=null) throw new IllegalStateException("Recharge enabled");
+        }
+        @Override public FapiResponse query(String api,Fcdsl query) {
+            if (!"base.search".equals(api) || !Set.of("cash","block").contains(query.getEntity())
+                    || queries>=limit) throw new IllegalStateException("Outside read-only budget");
+            queries++;
+            long start=System.nanoTime();
+            FapiResponse response;
+            try {
+                response=super.query(api,query);
+                if (response==null || response.getCode()==null ||
+                        response.getCode()!=fapi.FapiCode.SUCCESS && !FapiSource.countedEmpty(response)) failedQueries++;
+            } catch (RuntimeException e) { failedQueries++; throw e; }
+            finally { queryNanos+=System.nanoTime()-start; }
+            if (response!=null && response.getCharged()!=null)
+                reportedCharge=Math.addExact(reportedCharge,response.getCharged());
+            return response;
+        }
+    }
+
+    @Override public void close() throws IOException {
+        try { node.stop(); }
+        finally {
+            Arrays.fill(key,(byte)0);
+            try (var paths = Files.walk(dir)) {
+                for (Path p : paths.sorted(Comparator.reverseOrder()).toList()) Files.deleteIfExists(p);
+            }
+        }
+    }
+}

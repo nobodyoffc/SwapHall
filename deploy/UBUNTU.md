@@ -1,0 +1,139 @@
+# SwapHall continuous FCH/BCH monitoring on Ubuntu
+
+Use the regular Ubuntu login account that owns the files. No wallet, recovery phrase, signing key or on-chain registration is needed to compare providers. The monitor makes real public queries and writes local SQLite observations. Trading, payment hints, uploads, signing, recharge and relay are disabled. The listener accepts GET only on IPv4 loopback. Do not make port 8787 public.
+
+## First install
+
+From the development Mac, replace SSH_USER and SERVER with your Ubuntu login and host. Run `mvn package` and `python3 -B deploy/package.py` from the SwapHall checkout first. The package includes the Java application and its runtime dependencies.
+
+```sh
+cd /path/to/SwapHall/target
+scp swaphall-monitor.tar.gz swaphall-monitor.tar.gz.sha256 SSH_USER@SERVER:
+ssh SSH_USER@SERVER
+```
+
+On Ubuntu use a normal SSH login with the user systemd manager available. Check Java 17 and curl, already used for the trial. Stop an old demonstration listener on the same port or set a different port in config/monitor.json. Existing trial databases are separate.
+
+```sh
+cd "$HOME"
+umask 077
+/usr/bin/java -version
+sha256sum -c swaphall-monitor.tar.gz.sha256 && tar -xkzf swaphall-monitor.tar.gz
+cd "$HOME/swaphall-monitor"
+sh install-user.sh
+sudo loginctl enable-linger "$(id -un)"
+```
+
+Stop if a command fails. Compare the digest with the local Mac copy. Do not use sudo for extraction or installation. The installer checks packaged files, creates a private default configuration if absent, validates the monitor configuration and systemd unit, then enables and starts a user service. [User lingering](https://man7.org/linux/man-pages/man1/loginctl.1.html) keeps that user's service manager running after logout and starts it at boot. This is a user-wide setting. Only the loginctl command may need administrator access. Do not change lingering if an existing server policy already manages the account's lifetime.
+
+If user systemd is unavailable, check `systemctl --user status` from a normal SSH session. To run in the foreground without installing a service, copy examples/monitor.json to config/monitor.json in a fresh private config directory and use `java -jar swaphall.jar --monitor config data`. Never run the foreground command while the service owns that directory.
+
+### Permission denied under /run/user/0
+
+This path belongs to root. An account switch can leave a stale user session. Log in directly as the intended service user over SSH. Leave the permissions under /run/user alone. The installer selects the effective UID's runtime directory and checks the user manager before installing the unit.
+
+For an older installer or an existing shell, run the following as the service user. These changes affect the current shell only.
+
+```sh
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+unset DBUS_SESSION_BUS_ADDRESS SYSTEMD_BUS_ADDRESS
+if [ -S "$XDG_RUNTIME_DIR/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+fi
+cd "$HOME/swaphall-monitor" &&
+systemctl --user show --property=Version &&
+sh install-user.sh
+```
+
+If the user manager is unavailable, check `systemctl status "user@$(id -u).service" --no-pager`. On a systemd host, an administrator can start an inactive manager with `sudo systemctl start "user@$(id -u).service"`. Retry the block above. See [systemd user services](https://man7.org/linux/man-pages/man5/user@.service.5.html).
+
+## Operation
+
+```sh
+systemctl --user status swaphall-monitor --no-pager
+curl -fsS http://127.0.0.1:8787/monitor | python3 -m json.tool
+journalctl --user -u swaphall-monitor -n 20 --no-pager
+systemctl --user restart swaphall-monitor
+systemctl --user stop swaphall-monitor
+systemctl --user start swaphall-monitor
+```
+
+To disable automatic start and stop the process use `systemctl --user disable --now swaphall-monitor`. Keep the data directory. For remote viewing, use an SSH tunnel from the Mac, for example `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 SSH_USER@SERVER`. Use the same loopback URL. The service has no TLS or public authentication layer.
+
+The editable config is `~/swaphall-monitor/config/monitor.json`. A new installation uses
+
+```json
+{"mode":"PROVIDERS","intervalSeconds":180,"port":8787}
+```
+
+Allowed intervals are 60–1800 seconds after each round. Choose a port from 1024–65535. The first run starts immediately. There is one writer per directory. After an incomplete read the delay doubles up to 1,800 seconds. The next allowed time survives restarts. `--monitor-once config data` performs one due round with no HTTP listener. An early retry returns the previous sample and STARTING without contacting the providers. Use `--check-monitor config` for local validation without polling.
+
+| State | Meaning |
+| --- | --- |
+| STARTING | First sample or waiting for a persisted retry time. |
+| PROVIDERS_OK | Both provider pairs returned matching tips or agreed on a lower block within two heights. No addresses watched. The dealer feed stays disabled. |
+| CURRENT | WATCH covered both common heights in the latest successful round. This describes the supplied providers and cutoffs only. |
+| CATCHING_UP | A bounded history window committed. At least one common height is still ahead. |
+| PAUSED | An outage, gap over two blocks, quota, unsupported evidence or incomplete scan prevented joint progress. Retry uses backoff. |
+| FROZEN | A hash conflict, broken checkpoint or ledger integrity failure needs operator review. No automatic polling or reset, even on restart. |
+| STALE | The last successful sample aged beyond two intervals plus 30 seconds, or the clock moved behind it. The mobile feed is unavailable. |
+
+Always inspect `state`, `latest`, its timestamps and the two network traces. A running process by itself proves no coverage. Times are Unix seconds except elapsedMs. A reported gap of one or two heights requires the higher peer to agree on the lower height. BCH checks the complete block through the same pair. FCH checks the exact hash at that height. A shared block cannot establish which competing branch has consensus. In PROVIDERS mode the monitor samples tips only and makes no claim of continuous block history. The optional dealer mode supplies history and checks continuity.
+
+## Costs and providers
+
+Allow DNS, outbound UDP 8500 with replies for fapi.freecash.org and fapi.cid.cash, and outbound HTTPS for BCHBlockExplorer, ActorForth and backup Blockchair. BCH response deadline is 20 seconds. Initial tips are requested concurrently. An availability error can substitute Blockchair for one unavailable provider. A disagreement cannot select a convenient third opinion.
+
+The normal PROVIDERS round uses one BASE search on each FCH peer and one HTTPS tip request on each BCH primary. At a 180-second interval, 480 normal rounds would mean 960 BASE queries and 960 BCH GETs a day. Actual rates depend on duration and retries. Gaps and address history can cost more. Per-round caps are eight BASE searches per FCH peer, 16 GETs per BCH primary and 12 for Blockchair. Query limits are not spending limits. Check permission and quotas before unattended use. A temporary FUDP identity is used without a wallet or automatic recharge. If public access is unavailable the monitor can pause.
+
+`latest` includes sampled heights and hashes, time, last HTTP status, query counts and provider-reported FAPI charge. `totals` includes paused rounds, hash or ledger conflicts, observed gaps and successful scan time. `providers` contains lifetime sums for this database. FCH latency measures BASE queries only. Handshakes and retries at transport level are outside query totals. Reported charges are upstream values, with no assumed exchange rate. The metrics database retains 2,048 recent samples plus totals. The system journal can contain additional older output.
+
+## Provider monitoring reports
+
+Run reports as the same user as the monitor. A new installation includes the report JAR. For the original Ubuntu package, send just the two small files from the Mac, replacing SSH_USER and SERVER with your login and host.
+
+```sh
+cd /path/to/SwapHall/target
+scp swaphall-report.jar swaphall-report.jar.sha256 SSH_USER@SERVER:swaphall-monitor/
+```
+
+For this update run `cd ~/swaphall-monitor && sha256sum -c swaphall-report.jar.sha256` on Ubuntu. Leave the running service and its existing lib directory in place. No restart, credentials, configuration change or API access is needed.
+
+```sh
+cd ~/swaphall-monitor
+java -jar swaphall-report.jar
+java -jar swaphall-report.jar --hours 6
+java -jar swaphall-report.jar --day 2026-12-22 --zone Asia/Shanghai
+java -jar swaphall-report.jar --json
+```
+
+For a private, offline HTML report on the Mac run the following in a Mac terminal. Open the file only if the command succeeds.
+
+```sh
+umask 077
+ssh SSH_USER@SERVER 'cd ~/swaphall-monitor && java -jar swaphall-report.jar --zone Asia/Shanghai --html' > provider-report.html
+```
+
+The default window is the last 24 hours, ending at the current second. `--hours N` accepts 1 to 8760 hours. Alternatively, `--day YYYY-MM-DD` selects a calendar day, from local midnight to the next midnight. UTC is the default zone. Each complete round is attributed to its finish time, including calls from a round spanning midnight. The daily table counts only the part of each day inside the selected window. JSON includes the daily breakdown by provider and Unix timestamps in seconds. `from` is inclusive and `untilExclusive` is exclusive.
+
+The reader uses a single read-only SQLite transaction against data/providers-metrics.db. Use `--watch` to select data/watch-metrics.db, or `--data DIR` to change the parent directory. Keep SQLite side files in place. A missing database, broken sequence or clock inconsistency causes an error. No data in the selected range produces an empty report. The 2,048-round retention limit applies to all windows. Inspect the first and last timestamps and any warnings before comparing periods.
+
+* **Availability** is the percentage of queried rounds with a returned tip, no provider failure and a successful last HTTP status when applicable. A failed FCH bootstrap can prevent either peer from being queried. These zero-query samples appear as skipped. Blockchair is evaluated only when used. A clean response can disagree with its peer.
+* **Latency** uses nearest-rank percentiles over clean rounds. Each value sums the query durations for that provider in the round. FCH setup time is excluded. Round latency includes concurrent work and failed rounds. Last HTTP codes count final statuses per sample. Zero means no response status.
+* **Agreement** counts accepted pairs separately for FCH and BCH. Exact and verified lag are successful subsets. Conflicts are hash or checkpoint conflicts. The overall disagreement count follows the monitor and counts a round once for any height gap or freeze, including ledger freezes. Lower tip counts apply to the final pair. Backup use means Blockchair was queried. Failures on the replaced provider remain visible.
+* **Coverage** reflects recorded attempts. Passed includes WATCH catch-up. A start over 30 seconds past the prior scheduled retry is flagged. The service can be down between recorded attempts. No missing samples are counted as successes or extrapolated into daily totals.
+* **Usage** counts recorded calls including failed attempts. FAPI units are the reported charges, without a conversion to coins. Missing charges and unused latency values are shown as a dash in the tables and null in JSON.
+
+## Switch to dealer observation
+
+Stop the service. Keep provider metrics under data/providers-metrics.db. Prepare config/hall.json using examples/hall.json only as a schema. Its fictional addresses cannot be used for real observations. Use only public data suitable for disclosure to providers.
+
+1. Pin the hall SID, allowed owner, dealer SID, revision and fees. The trial accepts a fixed revision. It cannot prove historical registration or enforce later service changes.
+2. Supply matching FCH FIDs and lowercase BCH P2PKH CashAddr strings without the bitcoincash prefix for dealer, vault and Recovery. The three roles are distinct. A dealer history request can disclose watched public addresses to upstream providers.
+3. Pin both opening heights and hashes just before the monitored window. Verify all six balances in integer base units at those blocks. Configure confirmation depths and fixed refund fees. Never guess the opening balances.
+4. Change mode to WATCH in config/monitor.json. Run `java -jar swaphall.jar --check-monitor config` and then `systemctl --user start swaphall-monitor`. The first WATCH round creates a separate watch.db and watch-metrics.db.
+5. Check /monitor. Each cycle verifies up to six new FCH and three new BCH blocks. The ledger commits both chains together. An unchanged common hash reuses the saved checkpoint. Read /health and /dealers only when serving is true. The monitor publishes a compatible HISTORICAL snapshot with continuous=true. History, payment and dealer feed requests use the same endpoints as the trial. Responses are observations, with no authority to release funds. No dealer feed token is configured by default.
+
+If needed, supply an independent random local SWAPHALL_DEALER_TOKEN for the dealer feed and SWAPHALL_DEALER_SID for multiple dealers, or BLOCKCHAIR_API_KEY for backup access, through config/monitor.env with mode 600. Use systemd environment-file syntax. Never include a wallet private key. No credentials are bundled.
+
+The ledger and telemetry are separate SQLite transactions. A process failure can lose a metric after a durable ledger commit. The ledger remains authoritative for the next scan. Stop the service before copying the entire data directory including any SQLite side files. Preserve a frozen directory, compare both histories and old commitments, and use a separately reviewed opening checkpoint and separate state directory for any new trial. Never delete the ledger to clear a conflict. A change to the fixed hall configuration also requires separate reviewed state. No actual signing, economic settlement, push delivery or reorganization repair is implemented here.

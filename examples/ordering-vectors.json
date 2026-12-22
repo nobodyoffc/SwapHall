@@ -1,0 +1,93 @@
+{
+  "description": "Fictional scan and ordering examples. Independent cases. Event IDs stand for distinct verified chain credits. Input array order has no authority. Each scan lists its new tip heights. Missing status means fresh, canonical and complete. Empty expected rounds perform no reserve changes.",
+  "confirmations": {"FCH": 2, "BCH": 2, "Ethereum": 1},
+  "networkPriority": ["FCH", "BCH", "BTC", "DOGE", "Ethereum"],
+  "openingTips": {"FCH": 99, "BCH": 199, "Ethereum": 299},
+  "eventFields": ["network", "inclusionHeight", "transactionIndex", "eventIndex", "eligibilityBlockTimeInSecondsAfter1000", "action"],
+  "events": {
+    "A": ["FCH", 100, 1, 0, 180, "swap"],
+    "B": ["BCH", 200, 2, 0, 120, "swap"],
+    "T": ["BCH", 201, 0, 0, 180, "swap"],
+    "D": ["FCH", 100, 0, 0, 180, "donation"],
+    "V": ["FCH", 100, 2, 0, 180, "donation"],
+    "R": ["FCH", 101, 0, 0, 60, "swap"],
+    "E": ["Ethereum", 300, 4, 0, 100, "swap"],
+    "F": ["Ethereum", 300, 3, 0, 100, "swap"]
+  },
+  "cases": [
+    {
+      "name": "same scan, two directions",
+      "events": ["A", "B"],
+      "tips": [{"FCH": 101, "BCH": 201}],
+      "expectedRounds": [["B", "A"]]
+    },
+    {
+      "name": "same blocks, later BCH confirmation seen in the next scan",
+      "events": ["B", "A"],
+      "tips": [{"FCH": 101, "BCH": 200}, {"FCH": 101, "BCH": 201}],
+      "expectedRounds": [["A"], ["B"]]
+    },
+    {
+      "name": "unchanged verified BCH tip, repeated hint, no new eligibility on retry",
+      "events": ["A", "A"],
+      "tips": [{"FCH": 100, "BCH": 199}, {"FCH": 101, "BCH": 199}, {"FCH": 101, "BCH": 199}],
+      "expectedRounds": [[], ["A"], []]
+    },
+    {
+      "name": "equal eligibility times use stable network priority",
+      "events": ["T", "A"],
+      "tips": [{"FCH": 101, "BCH": 202}],
+      "expectedRounds": [["A", "T"]]
+    },
+    {
+      "name": "FCH timestamp runs backwards, R stays behind A",
+      "events": ["R", "A", "B"],
+      "tips": [{"FCH": 102, "BCH": 201}],
+      "expectedRounds": [["B", "A", "R"]]
+    },
+    {
+      "name": "donations on either side of a trade are applied once in transaction order",
+      "events": ["V", "A", "D", "D"],
+      "tips": [{"FCH": 101, "BCH": 199}],
+      "expectedRounds": [["D", "A", "V"]]
+    },
+    {
+      "name": "single network ETH and token pair",
+      "events": ["E", "F"],
+      "tips": [{"Ethereum": 300}],
+      "expectedRounds": [["F", "E"]]
+    },
+    {
+      "name": "missing page on BCH, no partial progress on FCH",
+      "events": ["A", "B"],
+      "tips": [{"FCH": 101, "BCH": 201}],
+      "status": "incomplete",
+      "expectedRounds": [],
+      "expectedAction": "pause"
+    },
+    {
+      "name": "conflict with prior canonical block after A was committed",
+      "events": ["A", "B"],
+      "tips": [{"FCH": 101, "BCH": 200}, {"FCH": 102, "BCH": 201}],
+      "status": "forkOnLastScan",
+      "expectedRounds": [["A"]],
+      "expectedAction": "pause"
+    },
+    {
+      "name": "B was eligible in a completed scan and omitted",
+      "events": ["A", "B"],
+      "tips": [{"FCH": 101, "BCH": 201}],
+      "expectedRounds": [["B", "A"]],
+      "publishedRounds": [["A"]],
+      "expectedAction": "gap"
+    },
+    {
+      "name": "same boundaries but reversed decision order",
+      "events": ["A", "B"],
+      "tips": [{"FCH": 101, "BCH": 201}],
+      "expectedRounds": [["B", "A"]],
+      "publishedRounds": [["A", "B"]],
+      "expectedAction": "orderMismatch"
+    }
+  ]
+}
