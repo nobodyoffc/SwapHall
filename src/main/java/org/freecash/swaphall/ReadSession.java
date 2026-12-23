@@ -30,10 +30,33 @@ final class ReadSession implements AutoCloseable {
         return connect(url,4);
     }
 
+    /** The two FCH sources, pinned by the service SID and peer FID their owner published. */
+    record Pin(String sid, String peer) {}
+    static final Map<String,Pin> FAPI = Map.of(
+            "fapi.freecash.org", new Pin("0093f09ad32743bd9df1d89718d42b43e335b52166755690b56ee5d45050a1da",
+                    "FEvXvcmX9rrkGVkqPJeQ3zVLQYnvtnfapi"),     // Nice FAPI
+            "fapi.cid.cash", new Pin("65c475ac49f3e69587da1bac4ba196c0aa7be99a8684a790505b92169beec9b3",
+                    "FPYoNSZLRfoVEEamoTeMJNMJk82hDjfapi"));    // Fast FAPI
+
+    /** The pin for a FAPI address. An unknown host is refused before any traffic. */
+    static Pin pin(String url) throws IOException {
+        if (!url.startsWith("fudp://") || !url.endsWith(":8500")) throw new IOException("Unpinned FAPI address");
+        Pin pin = FAPI.get(url.substring(7,url.length()-5));
+        if (pin == null) throw new IOException("Unpinned FAPI host");
+        return pin;
+    }
+
+    /** A server at a pinned host must report the published identity. */
+    static void requireIdentity(Pin pin, String sid, String peer) throws IOException {
+        if (!pin.sid().equals(sid) || !pin.peer().equals(peer)) throw new IOException("FAPI server identity changed");
+    }
+
     Metered connect(String url,int limit) throws IOException {
         if (limit<1 || limit>8) throw new IllegalArgumentException("Invalid query budget");
+        Pin pin = pin(url);
         FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
         if (connected == null) throw new IOException("FUDP handshake failed");
+        requireIdentity(pin,connected.getServiceSid(),connected.getServicePeerId());
         return new Metered(node,connected,limit);
     }
 
