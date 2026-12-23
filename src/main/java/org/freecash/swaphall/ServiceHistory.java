@@ -11,28 +11,22 @@ import static org.freecash.swaphall.SignedSpend.*;
 
 /** A deliberately narrow, pinned FCH/BCH service profile for the observation lab. */
 final class ServiceHistory {
-    record Side(int confirmations,long refundFee,long minInput,long maxInput,long maxNetworkFee,
-                long feeRate,int exposureBps,long exposureCap) {
+    /**
+     * Published per asset. A payout charges the customer the fixed payoutFee; the dealer pays the
+     * actual network fee. Outstanding deliveries are capped at exposureBps of the confirmed reserve.
+     */
+    record Side(int confirmations,long refundFee,long minInput,long payoutFee,int exposureBps) {
         /** A payment whose refund would fall below the relay minimum is dust the dealer keeps. */
         boolean dust(long amount) { return amount-refundFee<RELAY_MINIMUM; }
-        /** The published rate times the payout's size, fixed when the dealer commits it. */
-        long payoutFee(int inputs,int p2pkhOutputs) {
-            check(inputs>0 && inputs<252 && p2pkhOutputs>0 && p2pkhOutputs<252,"Unsupported payout shape");
-            return Math.multiplyExact(feeRate,10+141L*inputs+34L*p2pkhOutputs+REFERENCE_OUTPUT);
-        }
-        /** min(floor(confirmed reserve * exposureBps / 10000), exposureCap). */
+        /** floor(confirmed reserve * exposureBps / 10000). */
         long exposureLimit(long reserve) {
             check(reserve>=0,"Negative reserve");
-            return Math.min(java.math.BigInteger.valueOf(reserve).multiply(java.math.BigInteger.valueOf(exposureBps))
-                    .divide(java.math.BigInteger.valueOf(10_000)).longValueExact(),exposureCap);
+            return java.math.BigInteger.valueOf(reserve).multiply(java.math.BigInteger.valueOf(exposureBps))
+                    .divide(java.math.BigInteger.valueOf(10_000)).longValueExact();
         }
     }
     /** Smallest relayable P2PKH output on FCH and BCH, in base units. */
     static final long RELAY_MINIMUM=546;
-    /** The zero-value 6a20 settlement reference output, in bytes. */
-    static final int REFERENCE_OUTPUT=43;
-    /** At most this many inputs fund one payout; the published fee cap must cover such a payout. */
-    static final int MAX_PAYOUT_INPUTS=20;
     record Terms(String revision,String dealer,String vault,String recovery,int swapBps,int hallBps,
                  long maxExecutionDelaySec,Side fch,Side bch) {
         Side side(Network n) { return n==Network.FCH ? fch : bch; }
@@ -167,20 +161,16 @@ final class ServiceHistory {
         return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,
                 side(fees,limits,"FCH"),side(fees,limits,"BCH"));
     }
-    static final Set<String> LIMIT_FIELDS=Set.of("confirmations","minInput","maxInput","maxNetworkFee",
-            "feeRate","exposureBps","exposureCap");
+    static final Set<String> LIMIT_FIELDS=Set.of("confirmations","minInput","payoutFee","exposureBps");
     static Side side(JsonObject fees,JsonObject limits,String code) {
         JsonObject l=limits.getAsJsonObject(code);
         need(l!=null && l.keySet().equals(LIMIT_FIELDS),"Missing or extra asset limits");
         long bps=units(l,"exposureBps");
         check(bps>0 && bps<=10_000,"Invalid exposure share");
         Side s=new Side(Math.toIntExact(units(l,"confirmations")),units(fees,code),units(l,"minInput"),
-                units(l,"maxInput"),units(l,"maxNetworkFee"),units(l,"feeRate"),(int)bps,units(l,"exposureCap"));
-        // Every swappable payment must stay refundable if its execution fails, and the fee cap
-        // must cover the largest payout the dealer may build.
-        check(s.confirmations>0 && s.refundFee>=0 && !s.dust(s.minInput) && s.maxInput>=s.minInput
-                && s.feeRate>0 && s.exposureCap>0
-                && s.maxNetworkFee>=s.payoutFee(MAX_PAYOUT_INPUTS,2),"Invalid asset limits");
+                units(l,"payoutFee"),(int)bps);
+        // Every swappable payment must stay refundable if its execution fails.
+        check(s.confirmations>0 && s.refundFee>=0 && !s.dust(s.minInput),"Invalid asset limits");
         return s;
     }
     private static String text(JsonObject o,String field) {

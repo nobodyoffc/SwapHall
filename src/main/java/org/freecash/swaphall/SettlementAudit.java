@@ -81,12 +81,9 @@ final class SettlementAudit {
             check(received>0,"Missing customer or custody output");
             if (payout) {
                 need(at.time()>=order.at.time(),"Payout clock precedes deposit. Reconcile chain clocks");
-                check(order.amount>=side.minInput() && order.amount<=side.maxInput(),"Payment outside swap limits");
-                ServiceHistory.Side out=terms.side(at.network());
-                check(tx.fee()<=out.maxNetworkFee(),"Network fee exceeds cap");
-                // Fixed at commitment: the published rate times the payout's size.
-                check(tx.fee()==out.payoutFee(tx.keys().size(),tx.outputs().size()-1),
-                        "Network fee differs from the published rate");
+                check(order.amount>=side.minInput(),"Payment below the minimum input");
+                // The customer's charge is the published payoutFee; the dealer's own network fee
+                // is not part of the customer's amount, so the hall does not bound it.
             } else if (custody) {
                 check(!side.dust(order.amount) && received==order.amount,"Unexpected Recovery amount");
             } else {
