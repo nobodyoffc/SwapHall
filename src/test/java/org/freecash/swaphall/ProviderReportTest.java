@@ -132,6 +132,18 @@ class ProviderReportTest {
             assertTrue(ReportView.text(r).contains("window ended"));
         }
     }
+    @Test void electrumAndActorForthRoundsAreReadAndNotCountedAsBackup() throws Exception {
+        try (var writer=store()) {
+            var b=trace(BCH,20,0);
+            b.providers=List.of("Electrum","ActorForth");
+            b.samples.set(0,new Sample("Electrum",1,20,null,200,head(40),0));
+            add(writer,now,"PROVIDERS_OK",trace(FCH,15,0),b);
+            var r=report();
+            assertEquals(1,r.successful);
+            assertEquals(0,r.bch.backupRounds);
+            assertEquals(1,r.providers.get("Electrum").requests);
+        }
+    }
     @Test void backupSuccessDoesNotMaskTheOutageOrInflateLatency() throws Exception {
         try (var writer=store()) {
             ok(writer,now-75,10);

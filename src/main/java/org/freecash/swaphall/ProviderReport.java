@@ -17,7 +17,8 @@ public final class ProviderReport {
             """;
     static final Gson JSON = new GsonBuilder().serializeNulls().setPrettyPrinting().create();
     static final List<String> FCH = List.of("fapi.freecash.org","fapi.cid.cash");
-    static final List<String> BCH = List.of("BCHBlockExplorer","ActorForth","Blockchair");
+    // Electrum: the primary BCH source since 2026-12-23; Blockchair stays the backup.
+    static final List<String> BCH = List.of("BCHBlockExplorer","ActorForth","Blockchair","Electrum");
     private static final Set<String> RESULTS = Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP","PAUSED","FROZEN");
     private static final int RETAINED = 2048;
 
