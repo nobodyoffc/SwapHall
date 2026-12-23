@@ -1,0 +1,46 @@
+{
+  "description": "Fictional wallet observations for the FCH order in wallet-status-vectors.json. Amounts are base units. Event names represent distinct transaction IDs. Repetitions represent repeated scans. Assume confirmed, successful transfers in the expected asset and canonical order unless indicated. No live signatures or transfers.",
+  "order": {
+    "asset": "FCH",
+    "amount": "5000",
+    "refundFee": "1000",
+    "dealer": "D",
+    "recoveryAtInclusion": "R",
+    "recoveryAfterUpdate": "R2",
+    "customer": "C"
+  },
+  "events": {
+    "hold": {"signer":"D","to":"R","reference":"hold","amount":"5000"},
+    "unexpectedCredit": {"signer":"outsider","to":"R","reference":"hold","amount":"5000"},
+    "direct": {"signer":"D","to":"C","reference":"refund","amount":"4000"},
+    "returned": {"signer":"R","to":"C","reference":"refund","amount":"4000"},
+    "secondReturn": {"signer":"R","to":"C","reference":"refund","amount":"4000"},
+    "confirming": {"signer":"R","to":"C","reference":"refund","amount":"4000","confirmed":false},
+    "laterKey": {"signer":"R2","to":"C","reference":"refund","amount":"4000"},
+    "wrongAmount": {"signer":"R","to":"C","reference":"refund","amount":"3000"},
+    "otherRecipient": {"signer":"R","to":"X","reference":"refund","amount":"4000"},
+    "spoof": {"signer":"outsider","to":"C","reference":"refund","amount":"4000"},
+    "wrongOrder": {"signer":"R","to":"C","reference":"refundUsingHoldTxId","amount":"4000"},
+    "paid": {"signer":"D","to":"C","reference":"pay","asset":"BCH","amount":"1"}
+  },
+  "cases": [
+    {"observed":["direct"],"status":"refunded"},
+    {"observed":["hold"],"status":"inRecovery"},
+    {"observed":["hold","confirming"],"status":"refundConfirming"},
+    {"observed":["hold","returned"],"status":"refunded"},
+    {"observed":["hold","returned","hold","returned"],"status":"refunded"},
+    {"observed":["returned"],"status":"unverified"},
+    {"observed":["unexpectedCredit","returned"],"status":"unverified"},
+    {"observed":["hold","laterKey"],"status":"inRecovery"},
+    {"observed":["hold","spoof"],"status":"inRecovery"},
+    {"observed":["hold","wrongOrder"],"status":"inRecovery"},
+    {"observed":["hold","wrongAmount"],"status":"disputed"},
+    {"observed":["hold","otherRecipient"],"status":"disputed"},
+    {"observed":["hold","otherRecipient"],"recipientProvable":false,"status":"recipientUnverified"},
+    {"observed":["hold","returned","secondReturn"],"status":"disputed"},
+    {"observed":["hold","direct","returned"],"status":"disputed"},
+    {"observed":["hold","paid","returned"],"status":"disputed"},
+    {"observed":["hold","returned"],"completeCoverage":false,"status":"unverified"},
+    {"observed":["hold"],"previouslyVerifiedRefundRemoved":true,"status":"disputed"}
+  ]
+}
