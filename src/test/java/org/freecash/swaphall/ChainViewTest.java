@@ -78,6 +78,101 @@ class ChainViewTest {
         assertEquals(10, view.getAsJsonObject("depth").get("BCH").getAsInt());
     }
 
+    /** The Merkle path of one leaf, lowest level first, as BlockProof.branch expects it. */
+    static List<String> path(List<String> ids, int pos) {
+        List<String> level = new ArrayList<>(ids), out = new ArrayList<>();
+        while (level.size() > 1) {
+            out.add(level.get(Math.min(pos ^ 1, level.size() - 1)));
+            List<String> next = new ArrayList<>();
+            // These test blocks have power-of-two sizes, so no level repeats its last entry.
+            assertEquals(0, level.size() % 2);
+            for (int i = 0; i < level.size(); i += 2) next.add(BlockProof.root(List.of(level.get(i), level.get(i + 1))));
+            level = next;
+            pos >>= 1;
+        }
+        return out;
+    }
+
+    record Block(long height, String header, String hash, List<String> ids) {}
+    static Block block(long height, List<String> txs) {
+        List<String> ids = new ArrayList<>();
+        ids.add(digest("reward " + height));
+        ids.addAll(txs);
+        String root = BlockProof.root(ids);
+        String header = HexFormat.of().formatHex(BlockProof.headerBytes("20000000", digest("parent " + height), root,
+                1000 + height, 0x1d00ffff, height));
+        return new Block(height, header, BlockProof.rawHeader(header).hash(), ids);
+    }
+
+    /** FCH: the parent in block 100, the three payouts in block 120; the complete range is block 120. */
+    static final Map<String,String> RAW = new HashMap<>();
+    static final Block PARENT, PAYOUTS;
+    static {
+        String parent = null;
+        List<String> payouts = new ArrayList<>();
+        for (JsonElement e : V.getAsJsonArray("parents")) if (e.getAsJsonObject().get("network").getAsString().equals("FCH")) {
+            parent = e.getAsJsonObject().get("txid").getAsString();
+            RAW.put(parent, e.getAsJsonObject().get("raw").getAsString());
+        }
+        for (JsonElement e : V.getAsJsonArray("cases")) if (e.getAsJsonObject().get("network").getAsString().equals("FCH")) {
+            payouts.add(e.getAsJsonObject().get("txid").getAsString());
+            RAW.put(e.getAsJsonObject().get("txid").getAsString(), e.getAsJsonObject().get("raw").getAsString());
+        }
+        PARENT = block(100, List.of(parent));
+        PAYOUTS = block(120, payouts);
+    }
+
+    static ChainView.History history(String source, Set<String> leaveOut) {
+        List<ChainView.Proof> proofs = new ArrayList<>();
+        for (Block b : List.of(PARENT, PAYOUTS))
+            for (int i = 1; i < b.ids().size(); i++)
+                if (!leaveOut.contains(b.ids().get(i)))
+                    proofs.add(new ChainView.Proof(b.ids().get(i), b.height(), i, b.header(), path(b.ids(), i)));
+        return new ChainView.History(source, proofs, RAW);
+    }
+
+    static Chain range() {
+        List<At> positions = new ArrayList<>();
+        for (int i = 0; i < PAYOUTS.ids().size(); i++)
+            positions.add(new At(Network.FCH, 120, PAYOUTS.hash(), 1120, i, PAYOUTS.ids().get(i)));
+        return new Chain(Network.FCH, new Head(140, digest("tip")), positions, RAW);
+    }
+
+    @Test void provenHistoriesFromTwoSourcesGiveTheSameView() {
+        Chain c = ChainView.history(Network.FCH, history("fapi.freecash.org", Set.of()),
+                history("fapi.cid.cash", Set.of()), range(), DEALER);
+        assertEquals(4, c.positions().size());
+        JsonObject view = ChainView.build(settings(), c, chain(Network.BCH, true));
+        int fch = 0;
+        for (JsonElement t : view.getAsJsonArray("transfers"))
+            if (t.getAsJsonObject().get("asset").getAsString().equals("FCH")) {
+                fch++;
+                assertEquals(21, t.getAsJsonObject().get("confirmations").getAsInt());
+            }
+        assertEquals(3, fch);
+    }
+
+    @Test void historiesMustAgreeAndCoverTheRangeAroundTheSweep() {
+        String payout = PAYOUTS.ids().get(2);
+        // One source leaves a payout out.
+        assertThrows(Conflict.class, () -> ChainView.history(Network.FCH, history("a", Set.of()),
+                history("b", Set.of(payout)), range(), DEALER));
+        // Both leave it out, but the complete range around the sweep holds it.
+        assertThrows(Conflict.class, () -> ChainView.history(Network.FCH, history("a", Set.of(payout)),
+                history("b", Set.of(payout)), range(), DEALER));
+        // A branch that does not reach the header.
+        ChainView.History bad = history("b", Set.of());
+        List<ChainView.Proof> proofs = new ArrayList<>(bad.proofs());
+        ChainView.Proof first = proofs.get(1);
+        proofs.set(1, new ChainView.Proof(first.txid(), first.height(), first.position() == 1 ? 2 : 1,
+                first.header(), first.branch()));
+        assertThrows(Conflict.class, () -> ChainView.history(Network.FCH, history("a", Set.of()),
+                new ChainView.History("b", proofs, RAW), range(), DEALER));
+        // One source counted twice.
+        assertThrows(Missing.class, () -> ChainView.history(Network.FCH, history("a", Set.of()),
+                history(" A ", Set.of()), range(), DEALER));
+    }
+
     @Test void aMissingTransactionRefusesTheView() {
         assertThrows(Missing.class, () -> ChainView.build(settings(), chain(Network.FCH, false), chain(Network.BCH, true)));
     }

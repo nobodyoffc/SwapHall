@@ -29,7 +29,7 @@ public final class SwapHall {
             Monitor.start(Path.of(args[1]),Path.of(args[2]),args[0].equals("--monitor-once"));
             return;
         }
-        if (args.length==4 && "--chain-view".equals(args[0])) {
+        if (args.length==5 && "--chain-view".equals(args[0])) {
             ChainView.run(args);
             return;
         }
