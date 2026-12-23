@@ -367,6 +367,13 @@ public final class ProviderReport {
             if ((gap>0 || trace.has("issue")) && tips.length()>0) details.add(tips.toString());
         }
 
+        /** The monitor skipped this chain's providers this round: an empty trace marked NOT_DUE. */
+        private static boolean notDue(JsonObject trace) {
+            return trace.has("verification") && "NOT_DUE".equals(trace.get("verification").getAsString())
+                    && trace.getAsJsonArray("providers").isEmpty() && trace.getAsJsonArray("samples").isEmpty()
+                    && !trace.has("common") && !trace.has("issue");
+        }
+
         void record(long n,JsonObject round,long delay) {
             long finish=number(round,"finishedAt");
             if (firstFinishedAt==null) firstFinishedAt=finish;
@@ -396,7 +403,8 @@ public final class ProviderReport {
             else if (outcome.equals("FROZEN")) frozenRounds++;
             else {
                 check(outcome.equals("PROVIDERS_OK")==mode.equals("PROVIDERS"));
-                check(fch.accepted+bch.accepted==previouslyAccepted+2);
+                // A chain whose scan was not due this round (BCH every 20 minutes) is not checked.
+                check(fch.accepted+bch.accepted==previouslyAccepted+2-(notDue(bchTrace)?1:0));
                 if (outcome.equals("CATCHING_UP")) catchingUp++;
                 successful++;
                 day.successful++;

@@ -132,6 +132,16 @@ class ProviderReportTest {
             assertTrue(ReportView.text(r).contains("window ended"));
         }
     }
+    @Test void aRoundWhoseBchScanWasNotDueIsStillAccepted() throws Exception {
+        try (var writer=store("--watch")) {
+            var quiet=new Trace();
+            quiet.providers=List.of();
+            quiet.verification="NOT_DUE";
+            add(writer,now,"CURRENT",trace(FCH,15,0),quiet);
+            var r=report("--watch");
+            assertEquals(1,r.successful);
+        }
+    }
     @Test void electrumAndActorForthRoundsAreReadAndNotCountedAsBackup() throws Exception {
         try (var writer=store()) {
             var b=trace(BCH,20,0);
