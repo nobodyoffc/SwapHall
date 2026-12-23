@@ -102,6 +102,26 @@ class LedgerTest {
         assertThrows(IllegalArgumentException.class,()->new Ledger(file,changed));
     }
 
+    @Test void anInputFromTheDealerMakesEveryOutputInternal() throws Exception {
+        // A transaction mixing a dealer coin with an outside payer's coin needs the dealer's key.
+        // The source reports only watched legs, so it is a dealer transfer: no order, no swap.
+        Config c = config();
+        Dealer dealer = c.dealers().get(0);
+        Side side = dealer.fch();
+        Source mixed = (start,addresses) -> {
+            Head a = new Head(100,digest("a")), b = new Head(101,digest("b"));
+            Movement tx = new Movement(digest("mixed keys"),1,List.of(new Leg(0,side.dealer(),70)),
+                    List.of(new Leg(0,side.dealer(),500)));
+            return new Window(start,b,List.of(new Frame(a,start.hash(),100,List.of(tx)),
+                    new Frame(b,a.hash(),200,List.of())));
+        };
+        try (Ledger db = new Ledger(dir.resolve("db"),c)) {
+            assertEquals(Coverage.COMPLETE,new HallScanner(db,mixed,(h,a)->new Window(h,h,List.of())).scan().coverage());
+            assertEquals(Kind.INTERNAL,db.payments(Network.FCH,digest("mixed keys")).get(0).event().kind());
+            assertTrue(db.page(dealer.sid(),0,10,true).entries().isEmpty());
+        }
+    }
+
     @Test void multipleOutputsAndRecoveryStayOutsideOrders() throws Exception {
         Config c = config();
         Dealer dealer = c.dealers().get(0);
