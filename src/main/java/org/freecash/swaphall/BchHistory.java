@@ -41,6 +41,7 @@ final class BchHistory implements Source {
                                Map<String,Set<String>> hits) throws Exception {
         Header result=null;
         if (p.book()) result=bookBlock(p,height,watches,hits);
+        if (p.node()) result=nodeBlock(p,height,watches,hits);
         if (p.actor()) {
             Header other=header(p.get(ACTOR,"block/detailsByHeight/"+height),height);
             if (result!=null && !result.head().equals(other.head())) throw new BlockConflict();
@@ -108,6 +109,51 @@ final class BchHistory implements Source {
         return new Header(head,previous,time,List.copyOf(ids));
     }
 
+    // The node's verbosity-3 block: every transaction with its bytes, and every input with the coin
+    // it spends. One block read covers all watched addresses; no address list leaves the hall.
+    private static Header nodeBlock(BchProviders p,long height,Set<String> watches,Map<String,Set<String>> hits)
+            throws Exception {
+        JsonObject b=p.get(NODE,"block/"+height);
+        Head head=new Head(number(b,"height"),b.get("hash").getAsString());
+        String previous=b.get("previousblockhash").getAsString(),root=b.get("merkleroot").getAsString();
+        long time=number(b,"time");
+        // A block off the active chain reports confirmations -1.
+        require(head.height()==height && number(b,"confirmations")>0
+                && head.hash().equals(BlockProof.header(b.get("versionHex").getAsString(),previous,root,time,
+                   Long.parseUnsignedLong(b.get("bits").getAsString(),16),number(b,"nonce"))),"Invalid BCH node header");
+        var txs=b.getAsJsonArray("tx");
+        require(txs.size()==number(b,"nTx") && !txs.isEmpty(),"Incomplete BCH node block");
+        List<String> ids=new ArrayList<>();
+        for (int pos=0;pos<txs.size();pos++) {
+            var tx=txs.get(pos).getAsJsonObject();
+            String id=tx.get("txid").getAsString();
+            require(hex(id) && id.equals(BlockProof.hash(HexFormat.of().parseHex(tx.get("hex").getAsString()))),
+                    "BCH transaction ID and bytes differ");
+            ids.add(id);
+            require(p.nodeTxs.put(id,tx)==null,"Duplicate BCH transaction");
+            p.nodeBlockOf.put(id,head.hash());
+            Set<String> scripts=new HashSet<>();
+            for (JsonElement entry:tx.getAsJsonArray("vout"))
+                scripts.add(entry.getAsJsonObject().getAsJsonObject("scriptPubKey").get("hex").getAsString());
+            var vin=tx.getAsJsonArray("vin");
+            require(!vin.isEmpty() && !tx.getAsJsonArray("vout").isEmpty(),"Missing BCH transaction legs");
+            for (JsonElement entry:vin) {
+                var leg=entry.getAsJsonObject();
+                if (pos==0) { require(leg.has("coinbase"),"BCH coinbase out of place"); continue; }
+                require(!leg.has("coinbase") && leg.has("prevout"),"Missing BCH prevout");
+                scripts.add(leg.getAsJsonObject("prevout").getAsJsonObject("scriptPubKey").get("hex").getAsString());
+            }
+            for (String script:scripts) {
+                String s=script.toLowerCase(Locale.ROOT);
+                if (!s.matches("76a914[0-9a-f]{40}88ac")) continue;
+                String address=KeyTools.hash160ToBchBech32Addr(HexFormat.of().parseHex(s.substring(6,46)));
+                if (watches.contains(address)) hits.computeIfAbsent(address,k->new HashSet<>()).add(id);
+            }
+        }
+        require(root.equals(BlockProof.root(ids)),"BCH node transaction root mismatch");
+        return new Header(head,previous,time,List.copyOf(ids));
+    }
+
     static void validateAddress(String address) {
         require(address.matches("q[0-9a-z]{41}"),"Use lowercase BCH mainnet P2PKH CashAddr without prefix");
         byte[] decoded=Bech32Address.fromWords(Bech32Address.decode("bitcoincash:"+address).words);
@@ -147,7 +193,7 @@ final class BchHistory implements Source {
         Map<String,Set<String>> claims=new TreeMap<>();
         Map<String,JsonObject> details=new HashMap<>();
         for (String address:new TreeSet<>(addresses)) {
-            Set<String> ids=p.book()?hits.getOrDefault(address,Set.of()):chairIds(p,address,blocks.keySet());
+            Set<String> ids=p.book() || p.node()?hits.getOrDefault(address,Set.of()):chairIds(p,address,blocks.keySet());
             if (p.actor()) {
                 var actor=actorRows(p.get(ACTOR,"address/transactions/bitcoincash:"+address),address,blocks);
                 require(ids.equals(actor.keySet()),"BCH providers disagree on address history");

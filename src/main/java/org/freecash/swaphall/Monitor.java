@@ -68,8 +68,10 @@ final class Monitor implements AutoCloseable {
 
     private Chain live(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
         if (network==Network.FCH) return fch(pool,after,watches,trace);
-        return bch(pool,after,watches,trace,new BchCheck.Http(16,0,0),new BchCheck.Http(0,16,0),
-                new BchCheck.Http(0,0,12));
+        // With BCHN_RPC_COOKIE set, the hall's own node replaces BCHBlockExplorer.
+        var node=BchNode.fromEnvironment(40);
+        return bch(pool,after,watches,trace,node!=null?BchCheck.NODE:BchCheck.BOOK,
+                node!=null?node:new BchCheck.Http(16,0,0),new BchCheck.Http(0,16,0),new BchCheck.Http(0,0,12));
     }
     private Chain fetch(Fetch source,Network network,Tips start,Trace trace) {
         try {

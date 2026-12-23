@@ -47,10 +47,13 @@ final class MonitorSources {
 
     /** Consecutive windows read in one round while catching up. */
     static final int FCH_WINDOWS=10, BCH_WINDOWS=1;
+    /** FAPI queries per peer and round: tip, header and one window, then three per further window. */
+    static final int FCH_QUERIES=8+3*(FCH_WINDOWS-1);
 
     // Never advance a checkpoint from a tip alone. An unchanged hash is a quiet window.
     // While behind, read up to `windows` consecutive windows of at most `limit` blocks each and
-    // join them; each window is verified from the tip of the one before.
+    // join them; each window is verified from the tip of the one before. If a later window cannot
+    // be read, keep the verified windows before it; a conflict or fork always stops the round.
     static Chain range(Head after,Head common,int limit,int windows,Reader source) throws Exception {
         require(limit>0 && windows>0,"Invalid scan range");
         if (after==null) return new Chain(common,null);
@@ -63,7 +66,13 @@ final class MonitorSources {
         List<Frame> frames=new ArrayList<>();
         for (int n=0;n<windows && at.height()<common.height();n++) {
             long end=at.height()+Math.min(limit,common.height()-at.height());
-            Window window=source.read(at,end);
+            Window window;
+            try { window=source.read(at,end); }
+            catch (Fork | Conflict | BlockConflict | Behind e) { throw e; }
+            catch (Exception e) {
+                if (n==0) throw e;
+                break;
+            }
             window.verify(at);
             require(window.tip().height()==end,"Wrong scanned height");
             frames.addAll(window.frames());
@@ -84,7 +93,7 @@ final class MonitorSources {
         int failures;
         FchPeer(String host) { this.host=host; }
         void open(ReadSession session) throws Exception {
-            client=session.connect("fudp://"+host+":8500",8);
+            client=session.connect("fudp://"+host+":8500",FCH_QUERIES);
             client.monitorHost=host;
             check=new FchCheck(host,client);
         }
@@ -133,6 +142,10 @@ final class MonitorSources {
 
     static Chain bch(ExecutorService pool,Head after,Set<String> watches,Trace trace,
                      Get book,Get actor,Get backup) throws Exception {
-        return new BchMonitor(trace,book,actor,backup).read(pool,after,watches);
+        return bch(pool,after,watches,trace,BOOK,book,actor,backup);
+    }
+    static Chain bch(ExecutorService pool,Head after,Set<String> watches,Trace trace,
+                     String firstRoot,Get first,Get actor,Get backup) throws Exception {
+        return new BchMonitor(trace,firstRoot,first,actor,backup).read(pool,after,watches);
     }
 }

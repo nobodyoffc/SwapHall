@@ -74,6 +74,19 @@ class MonitorTest {
         // Each window must start where the previous one ended.
         assertThrows(Fork.class,()->range(after,chainAt(60),6,10,(from,end)->chainWindow(chainAt(from.height()+1),end+1)));
         assertThrows(IllegalArgumentException.class,()->range(after,chainAt(60),6,0,reader));
+        // A budget or outage after verified windows keeps them; a conflict never does.
+        var partial=range(after,chainAt(60),6,10,(from,end)->{
+            if (from.height()>=52) throw new IllegalStateException("Outside read-only budget");
+            return chainWindow(from,end);
+        });
+        assertEquals(chainAt(52),partial.window().tip());
+        assertThrows(IllegalStateException.class,()->range(after,chainAt(60),6,10,(from,end)->{
+            throw new IllegalStateException("Outside read-only budget");
+        }));
+        assertThrows(BlockConflict.class,()->range(after,chainAt(60),6,10,(from,end)->{
+            if (from.height()>=46) throw new BlockConflict();
+            return chainWindow(from,end);
+        }));
     }
 
     @Test void bchParallelPrefetchReusesHistoryAndChecksTheLowerBlock() throws Exception {
@@ -109,6 +122,15 @@ class MonitorTest {
             var healthy=MonitorSources.bch(pool,null,Set.of(),failover,replies,replies,replies);
             assertEquals(41,healthy.common().height());
             assertEquals(List.of("Blockchair","ActorForth"),failover.providers);
+            // The hall's own node in the first slot: a full window with no Blockchair request.
+            var fresh=new HistoryTest.BchReplies();
+            var own=new Trace();
+            var viaNode=MonitorSources.bch(pool,new Head(40,HistoryTest.anchor.hash()),Set.of(HistoryTest.bch),own,
+                    BchCheck.NODE,fresh,fresh,url->{throw new AssertionError(url);});
+            assertEquals(41,viaNode.window().tip().height());
+            assertEquals(List.of("BCHN node","ActorForth"),own.providers);
+            assertEquals("BCHN node",own.samples.get(0).name());
+            assertEquals(0,fresh.backup);
         } finally { pool.shutdownNow(); }
     }
 

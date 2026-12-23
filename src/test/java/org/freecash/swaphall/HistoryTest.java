@@ -19,7 +19,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class HistoryTest {
     @TempDir Path dir;
-    static final String tx=digest("payment"), coin=digest("reward"), parent=digest("prevout");
+    // Real byte strings, so that the IDs are their double-SHA256 as a node reports them.
+    static final String txHex=HexFormat.of().formatHex("payment".getBytes()),
+            coinHex=HexFormat.of().formatHex("reward".getBytes());
+    static final String tx=BlockProof.hash(HexFormat.of().parseHex(txHex)),
+            coin=BlockProof.hash(HexFormat.of().parseHex(coinHex)), parent=digest("prevout");
     static final Head anchor=new Head(40,digest("anchor"));
     static final String version="20000000",root=BlockProof.root(List.of(coin,tx));
     static final String hash=BlockProof.header(version,anchor.hash(),root,101,1,2);
@@ -167,6 +171,14 @@ class HistoryTest {
         final JsonObject address=json("""
           {"address":{"transaction_count":1},"transactions":["%s"]}
           """,tx);
+        // The hall's own node: getblock verbosity 3, every input with the coin it spends.
+        final JsonObject node=json("""
+          {"hash":"%s","height":41,"time":101,"versionHex":"20000000","nonce":2,"bits":"00000001",
+           "previousblockhash":"%s","merkleroot":"%s","nTx":2,"confirmations":2,"tx":[
+            {"txid":"%s","hex":"%s","vin":[{"coinbase":"00"}],"vout":[{"value":0.00000020,"n":0,"scriptPubKey":{"hex":"51"}}]},
+            {"txid":"%s","hex":"%s","vin":[{"txid":"%s","vout":1,"prevout":{"value":0.00000011,"scriptPubKey":{"hex":"%s"}}}],
+             "vout":[{"value":0.00000010,"n":0,"scriptPubKey":{"hex":"%s"}}]}]}
+          """,hash,anchor.hash(),root,coin,coinHex,tx,txHex,parent,script,script);
         int requests,backup;
         String offline="none";
         @Override public JsonObject read(String url) throws Exception {
@@ -178,6 +190,10 @@ class HistoryTest {
                "blockbook":{"coin":"Bcash","inSync":true,"bestHeight":41}}
               """,hash);
             if (url.equals(BOOK+"block/41")) return index;
+            if (url.equals(BchNode.TIP))
+                return json("{'chain':'main','bestblockhash':'%s','initialblockdownload':false,'blocks':41}",hash);
+            if (url.equals(NODE+"block/41")) return node;
+            if (url.equals(NODE+"hash/41")) return json("{'height':41,'hash':'%s'}",hash);
             if (url.equals(BOOK+"tx/"+tx)) return bookTx;
             if (url.equals(BOOK+"tx/"+parent)) return bookPrev;
             if (url.equals(ACTOR+"blockchain/getBlockchainInfo"))
@@ -210,6 +226,48 @@ class HistoryTest {
         assertEquals(0,replies.backup);
         replies.prev.getAsJsonArray("vout").get(1).getAsJsonObject().addProperty("value",0.00000012);
         assertThrows(IllegalArgumentException.class,()->new BchHistory(replies,41).read(anchor,Set.of(bch)));
+    }
+
+    @Test void ownNodeAndActorForthAgreeWithoutBlockchair() throws Exception {
+        var expected=new BchHistory(new BchReplies(),41).read(anchor,Set.of(bch));
+        var replies=new BchReplies();
+        List<List<String>> names=new ArrayList<>();
+        BchProviders.Read<Window> read=p->{
+            var w=new BchHistory(replies,41).readPair(p,anchor,Set.of(bch));
+            names.add(p.names());
+            return w;
+        };
+        assertEquals(expected,BchProviders.verified(NODE,replies,read));
+        assertEquals(List.of("BCHN node","ActorForth"),names.get(0));
+        assertEquals(0,replies.backup);
+        // The node is not asked for any address: one block read covers the watch list.
+        // A block outside the prune window: Blockchair stands in for the node for this round.
+        replies.offline=NODE;
+        names.clear();
+        assertEquals(expected,BchProviders.verified(NODE,replies,read));
+        assertEquals(List.of("Blockchair","ActorForth"),names.get(0));
+        assertTrue(replies.backup>0);
+    }
+
+    @Test void nodeEvidenceIsCheckedAndNeverReplacedWhenItDisagrees() {
+        BchProviders.Read<Window> read;
+        for (int c=0;c<5;c++) {
+            var replies=new BchReplies();
+            var payment=replies.node.getAsJsonArray("tx").get(1).getAsJsonObject();
+            switch (c) {
+                case 0 -> payment.getAsJsonArray("vin").get(0).getAsJsonObject().getAsJsonObject("prevout")
+                        .addProperty("value",0.00000012);
+                case 1 -> payment.addProperty("hex","00");
+                case 2 -> replies.node.addProperty("confirmations",-1);
+                case 3 -> payment.getAsJsonArray("vin").get(0).getAsJsonObject().remove("prevout");
+                default -> payment.getAsJsonArray("vout").get(0).getAsJsonObject().getAsJsonObject("scriptPubKey")
+                        .addProperty("hex","76a914"+"56".repeat(20)+"88ac");
+            }
+            read=p->new BchHistory(replies,41).readPair(p,anchor,Set.of(bch));
+            final var r=read;
+            assertThrows(IllegalArgumentException.class,()->BchProviders.verified(NODE,replies,r),"case "+c);
+            assertEquals(0,replies.backup,"case "+c);
+        }
     }
 
     @Test void bchRejectsIncompletePagesMissingPaymentAndReorderedBlock() {

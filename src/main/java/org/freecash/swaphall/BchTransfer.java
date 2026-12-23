@@ -24,6 +24,7 @@ record BchTransfer(List<Input> inputs,List<Output> outputs) {
             throws Exception {
         List<BchTransfer> observations=new ArrayList<>();
         if (p.book()) observations.add(read(p,BOOK,block,id,null,resolve));
+        if (p.node()) observations.add(node(p,block,id,resolve));
         if (p.actor()) observations.add(read(p,ACTOR,block,id,actorDetail,resolve));
         if (p.chair()) observations.add(read(p,CHAIR,block,id,null,resolve));
         require(observations.size()==2 && observations.get(0).equals(observations.get(1)),
@@ -50,6 +51,36 @@ record BchTransfer(List<Input> inputs,List<Output> outputs) {
         if (provider.equals(BOOK)) return new Output(number(row,"value"),row.get("hex").getAsString());
         return new Output(row.get("value").getAsBigDecimal().movePointRight(8).longValueExact(),
                 row.getAsJsonObject("scriptPubKey").get("hex").getAsString());
+    }
+
+    // From the node block already verified against its header: no further request.
+    private static BchTransfer node(BchProviders p,Head block,String id,boolean resolve) {
+        JsonObject tx=p.nodeTxs.get(id);
+        require(tx!=null && id.equals(tx.get("txid").getAsString()) && block.hash().equals(p.nodeBlockOf.get(id)),
+                "BCH transaction absent from node block");
+        JsonArray vin=tx.getAsJsonArray("vin"),vout=tx.getAsJsonArray("vout");
+        List<Output> outputs=new ArrayList<>();
+        for (int i=0;i<vout.size();i++) outputs.add(output(NODE,vout.get(i).getAsJsonObject(),i));
+        List<Input> inputs=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        long totalInput=0;
+        for (int i=0;i<vin.size();i++) {
+            var row=vin.get(i).getAsJsonObject();
+            String prevId=row.get("txid").getAsString();
+            int index=Math.toIntExact(number(row,"vout"));
+            require(hex(prevId) && index>=0 && seen.add(prevId+":"+index),"Invalid BCH prevout");
+            Output previous=null;
+            if (resolve) {
+                var coin=row.getAsJsonObject("prevout");
+                previous=new Output(coin.get("value").getAsBigDecimal().movePointRight(8).longValueExact(),
+                        coin.getAsJsonObject("scriptPubKey").get("hex").getAsString());
+                totalInput=Math.addExact(totalInput,previous.units);
+            }
+            inputs.add(new Input(prevId,index,previous));
+        }
+        var result=new BchTransfer(List.copyOf(inputs),List.copyOf(outputs));
+        if (resolve) require(totalInput>=result.total(),"Insufficient input value");
+        return result;
     }
 
     private static BchTransfer read(BchProviders p,String provider,Head block,String id,

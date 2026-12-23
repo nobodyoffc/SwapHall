@@ -52,7 +52,8 @@ final class ReadSession implements AutoCloseable {
     }
 
     Metered connect(String url,int limit) throws IOException {
-        if (limit<1 || limit>8) throw new IllegalArgumentException("Invalid query budget");
+        // Paid queries: at most 40 per connection; the monitor's catch-up uses up to 35.
+        if (limit<1 || limit>40) throw new IllegalArgumentException("Invalid query budget");
         Pin pin = pin(url);
         FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
         if (connected == null) throw new IOException("FUDP handshake failed");

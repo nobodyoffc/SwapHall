@@ -9,13 +9,17 @@ import static org.freecash.swaphall.MonitorSources.*;
 
 /** A single monitoring round. Only fixed labels, public tips and timings reach the journal. */
 final class BchMonitor {
+    // The first source is BCHBlockExplorer or the hall's own node; the field keeps its old name.
     private final Peer book, actor, backup;
+    private final String firstTip;
     private final Trace trace;
     private String phase="TIP";
 
-    BchMonitor(Trace trace,Get first,Get second,Get third) {
+    BchMonitor(Trace trace,Get first,Get second,Get third) { this(trace,BOOK,first,second,third); }
+    BchMonitor(Trace trace,String firstRoot,Get first,Get second,Get third) {
         this.trace=trace;
-        book=new Peer("BCHBlockExplorer",BOOK,first);
+        book=new Peer(BchProviders.name(firstRoot),firstRoot,first);
+        firstTip=firstRoot.equals(NODE)?BchNode.TIP:BOOK;
         actor=new Peer("ActorForth",ACTOR,second);
         backup=new Peer("Blockchair",CHAIR,third);
     }
@@ -71,7 +75,7 @@ final class BchMonitor {
                 valid(best<=tip.height(),"INDEX_AHEAD_OF_NODE");
                 if (!synced) unavailable("INDEX_SYNCING");
                 if (best<tip.height()) unavailable("INDEX_BEHIND_NODE");
-            } else if (root.equals(ACTOR)) {
+            } else if (root.equals(ACTOR) || root.equals(NODE)) {
                 valid(matches(reply,"chain","main"),"WRONG_NETWORK");
                 tip=new Head(height(reply,"blocks"),hash(reply,"bestblockhash"));
                 if (flag(reply,"initialblockdownload")) unavailable("INITIAL_BLOCK_DOWNLOAD");
@@ -89,6 +93,7 @@ final class BchMonitor {
         JsonObject read(String url,String kind) throws Exception {
             long begin=System.nanoTime();
             Http client=http instanceof Http h?h:null;
+            BchNode node=http instanceof BchNode n?n:null;
             int before=client==null?0:client.attempts();
             String result="OK";
             try {
@@ -100,6 +105,7 @@ final class BchMonitor {
                 failures++;
                 if (e instanceof Invalid invalid) result=invalid.getMessage();
                 else if (client!=null && client.failureCode!=null) result=client.failureCode;
+                else if (node!=null && node.failureCode!=null) result=node.failureCode;
                 else if (e instanceof BchProviders.Unavailable) result=issue==null?"UNAVAILABLE":issue;
                 else if (client!=null && client.attempts()==before) result="REQUEST_BUDGET";
                 else if (e instanceof java.io.IOException) result="TRANSPORT_ERROR";
@@ -122,7 +128,9 @@ final class BchMonitor {
     }
 
     private static String kind(String url) {
-        if (url.equals(CHAIR+"stats")) return "TIP";
+        if (url.equals(CHAIR+"stats") || url.equals(BchNode.TIP)) return "TIP";
+        if (url.startsWith(NODE+"hash/")) return "HEADER";
+        if (url.startsWith(NODE+"block/")) return "BLOCK";
         if (url.startsWith(BOOK+"block-index/") || url.startsWith(ACTOR+"blockchain/getBlockHeader/")
                 || url.startsWith(CHAIR+"dashboards/block/") && url.endsWith("?limit=0")) return "HEADER";
         if (url.startsWith(BOOK+"block/") || url.startsWith(ACTOR+"block/") ||
@@ -139,6 +147,12 @@ final class BchMonitor {
     // Obtain independent header evidence from the higher peer. Never use this for WATCH.
     private Head compact(BchProviders pair,Head high,String higher,long lower) throws Exception {
         phase="HEADER";
+        if (higher.equals(book.name) && book.root.equals(NODE)) {
+            trace.verification="NODE_HEIGHT_HASH";
+            var row=pair.get(NODE,"hash/"+lower);
+            valid(height(row,"height")==lower,"WRONG_BLOCK_HEIGHT");
+            return new Head(lower,hash(row,"hash"));
+        }
         if (higher.equals(book.name)) {
             trace.verification="BLOCKBOOK_HEIGHT_HASH";
             return new Head(lower,hash(pair.get(BOOK,"block-index/"+lower),"blockHash"));
@@ -181,7 +195,7 @@ final class BchMonitor {
         trace.providers=List.of(book.name,actor.name);
         String actorTip=ACTOR+"blockchain/getBlockchainInfo";
         try {
-            var tasks=pool.invokeAll(List.<Callable<Tip>>of(()->Tip.load(book,BOOK),()->Tip.load(actor,actorTip)));
+            var tasks=pool.invokeAll(List.<Callable<Tip>>of(()->Tip.load(book,firstTip),()->Tip.load(actor,actorTip)));
             Tip first=tasks.get(0).get(), second=tasks.get(1).get();
             if (first.rejected()) first.get();
             if (second.rejected()) second.get();
@@ -191,13 +205,13 @@ final class BchMonitor {
             valid(first.failure==null || second.failure==null,"BOTH_PRIMARIES_UNAVAILABLE");
 
             Get transport=url->{
-                if (url.equals(BOOK)) return first.get();
+                if (url.equals(firstTip)) return first.get();
                 if (url.equals(actorTip)) return second.get();
-                Peer peer=url.startsWith(BOOK)?book:url.startsWith(ACTOR)?actor:backup;
+                Peer peer=url.startsWith(book.root)?book:url.startsWith(ACTOR)?actor:backup;
                 phase=kind(url);
                 return peer.read(url,phase);
             };
-            return BchProviders.verified(transport,p->{
+            return BchProviders.verified(book.root,transport,p->{
                 trace.providers=p.names();
                 trace.gap=null;
                 trace.common=null;

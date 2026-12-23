@@ -15,6 +15,8 @@ final class BchCheck {
     static final String BOOK = "https://bchblockexplorer.com/api/v2/";
     static final String CHAIR = "https://api.blockchair.com/bitcoin-cash/";
     static final String ACTOR = "https://rest.bch.actorforth.org/v2/";
+    /** The hall's own node; see {@link BchNode}. Not a network URL. */
+    static final String NODE = "bchn:";
     private static final int MAX_BYTES = 4*1024*1024;
     interface Get { JsonObject read(String url) throws Exception; }
     record Result(Head tip, Head block, String txid, int outputs, long totalUnits, int httpRequests,
