@@ -82,7 +82,11 @@ final class SettlementAudit {
             if (payout) {
                 need(at.time()>=order.at.time(),"Payout clock precedes deposit. Reconcile chain clocks");
                 check(order.amount>=side.minInput() && order.amount<=side.maxInput(),"Payment outside swap limits");
-                check(tx.fee()<=terms.side(at.network()).maxNetworkFee(),"Network fee exceeds cap");
+                ServiceHistory.Side out=terms.side(at.network());
+                check(tx.fee()<=out.maxNetworkFee(),"Network fee exceeds cap");
+                // Fixed at commitment: the published rate times the payout's size.
+                check(tx.fee()==out.payoutFee(tx.keys().size(),tx.outputs().size()-1),
+                        "Network fee differs from the published rate");
             } else if (custody) {
                 check(!side.dust(order.amount) && received==order.amount,"Unexpected Recovery amount");
             } else {

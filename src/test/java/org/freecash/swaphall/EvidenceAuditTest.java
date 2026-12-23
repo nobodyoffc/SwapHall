@@ -26,7 +26,8 @@ class EvidenceAuditTest {
         return new At(n,height,digest("block"+height),height*10,pos,digest(label));
     }
     static Notice publication(String op,int pos,String fee) {
-        var limits=Map.of("confirmations","2","minInput","3000","maxInput","90000","maxNetworkFee","100");
+        var limits=Map.of("confirmations","2","minInput","3000","maxInput","90000","maxNetworkFee","3000",
+                "feeRate","1","exposureBps","2000","exposureCap","90000");
         var params=Map.of("swapDealerDid",DID,"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
                 "pair",List.of("FCH","BCH"),"amm","x*y=k","swapFee","20","hallFee","5",
                 "refundFee",Map.of("FCH",fee,"BCH","500"),"limits",Map.of("FCH",limits,"BCH",limits));
@@ -88,7 +89,8 @@ class EvidenceAuditTest {
     }
     static Candidate candidate(String action,Network n,String from,String to,long amount,int h,long depth) {
         Output marker=new Output(0,"6a20"+digest("MySwap/1|"+ORDER.id()+"|"+action));
-        var tx=new Spend(List.of(from),List.of(new Output(amount,script(to)),marker,new Output(100,script(from))),20);
+        // One input, recipient, reference and change: 10 + 141 + 2 * 34 + 43 = 262 bytes at 1 unit per byte.
+        var tx=new Spend(List.of(from),List.of(new Output(amount,script(to)),marker,new Output(100,script(from))),262);
         return new Candidate(at(n,h,2,action+h+from),depth,tx);
     }
     static final Candidate PAY=candidate("pay",BCH,DEALER,PAYER,55,110,3);
@@ -133,7 +135,38 @@ class EvidenceAuditTest {
         assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,VAULT,4000,110,3)));
         List<Output> extra=new ArrayList<>(PAY.spend().outputs());
         extra.add(new Output(1,script(VAULT)));
-        assertThrows(Conflict.class,()->status(new Candidate(PAY.at(),3,new Spend(List.of(DEALER),extra,20))));
+        assertThrows(Conflict.class,()->status(new Candidate(PAY.at(),3,new Spend(List.of(DEALER),extra,262))));
+    }
+    @Test void aPayoutFeeMustEqualThePublishedRateTimesItsSize() {
+        assertEquals("PAYOUT_OBSERVED",status(PAY));
+        for (long fee:new long[]{261,263}) {
+            var off=new Candidate(PAY.at(),3,new Spend(PAY.spend().keys(),PAY.spend().outputs(),fee));
+            var e=assertThrows(Conflict.class,()->status(off));
+            assertEquals("Network fee differs from the published rate",e.getMessage());
+        }
+        // Refunds charge the fixed refund fee instead; their network fee is the dealer's.
+        assertEquals("REFUND_OBSERVED",status(DIRECT));
+    }
+    @Test void publishedLimitsCarryTheFeeRateAndExposureRule() {
+        var good=TERMS.fch();
+        assertEquals(1,good.feeRate());
+        assertEquals(2000,good.exposureBps());
+        assertEquals(18000,good.exposureLimit(90000));
+        assertEquals(90000,good.exposureLimit(10_000_000));
+        assertEquals(2941,good.payoutFee(MAX_PAYOUT_INPUTS,2));
+        String[][] bad={{"feeRate","0"},{"exposureBps","0"},{"exposureBps","10001"},{"exposureCap","0"},
+                {"maxNetworkFee","2940"}};
+        for (String[] b:bad) {
+            JsonObject data=PUB.data().deepCopy();
+            JsonObject limits=data.getAsJsonObject("params").getAsJsonObject("limits");
+            limits.getAsJsonObject("BCH").addProperty(b[0],b[1]);
+            var n=new Notice(PUB.at(),PUB.author(),false,data);
+            assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,n)),b[0]+"="+b[1]);
+        }
+        JsonObject data=PUB.data().deepCopy();
+        data.getAsJsonObject("params").getAsJsonObject("limits").getAsJsonObject("FCH").remove("feeRate");
+        var missing=new Notice(PUB.at(),PUB.author(),false,data);
+        assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,missing)));
     }
     @Test void incompleteOrConflictingSourcesCannotCertifyAnOutcome() {
         assertEquals("UNVERIFIED",review(POLICY,new Capture(null,null),new Capture(null,null)).status());
