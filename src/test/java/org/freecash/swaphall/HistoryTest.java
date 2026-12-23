@@ -82,6 +82,32 @@ class HistoryTest {
         assertThrows(IllegalArgumentException.class,()->new FchHistory(a,a,41));
     }
 
+    // Seen on both FAPI servers at FCH 3578009: after a reorganization, two outputs kept the
+    // replaced block's ID. The Merkle root and totals still prove the transactions.
+    @Test void aStaleBlockLabelIsCountedButMerkleAndTotalsStillDecide() {
+        Peer a=new Peer("a"), b=new Peer("b");
+        var source=new FchHistory(a,b,41);
+        a.payment.setBirthBlockId(digest("replaced"));
+        b.payment.setBirthBlockId(digest("replaced"));
+        assertEquals(10,source.read(anchor,Set.of(fid)).frames().get(0).transactions().get(1).outputs().get(0).amount());
+        assertEquals(1,source.staleLabels);
+        // Only one peer's label is stale: still the same evidence.
+        b.payment.setBirthBlockId(hash);
+        source.read(anchor,Set.of(fid));
+        assertEquals(1,source.staleLabels);
+        // A stale label does not excuse a transaction outside the proven list.
+        a.payment.setBirthTxId(digest("elsewhere"));
+        b.payment.setBirthTxId(digest("elsewhere"));
+        assertThrows(IllegalArgumentException.class,()->source.read(anchor,Set.of(fid)));
+        a.payment.setBirthTxId(tx); b.payment.setBirthTxId(tx);
+        a.payment.setBirthBlockId("not hex"); b.payment.setBirthBlockId("not hex");
+        assertThrows(IllegalArgumentException.class,()->source.read(anchor,Set.of(fid)));
+        a.payment.setBirthBlockId(hash); b.payment.setBirthBlockId(hash);
+        assertEquals(0,new FchHistory(a,b,41).staleLabels);
+        source.read(anchor,Set.of(fid));
+        assertEquals(0,source.staleLabels);
+    }
+
     @Test void invalidHeaderWrongTotalsAndScriptSubstitutionStopScan() {
         Peer a=new Peer("a"), b=new Peer("b");
         var source=new FchHistory(a,b,41);

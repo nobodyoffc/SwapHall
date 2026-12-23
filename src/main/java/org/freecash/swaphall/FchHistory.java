@@ -14,6 +14,8 @@ final class FchHistory implements Source {
     private final FapiClient one, two;
     private final long through;
     static final int MAX_BLOCKS=6;
+    /** Records in the last read whose block label named another block at the same height. */
+    int staleLabels;
 
     FchHistory(FapiClient one,FapiClient two,long through) {
         distinct(one,two);
@@ -32,8 +34,10 @@ final class FchHistory implements Source {
         require(!addresses.isEmpty() && through>=after.height() && through-after.height()<=MAX_BLOCKS,
                 "Invalid FCH scan range");
         addresses.forEach(FchHistory::validateAddress);
+        staleLabels=0;
         Evidence a=read(one,after,addresses);
         Evidence b=read(two,after,addresses);
+        staleLabels=Math.max(a.stale,b.stale);
         if (!a.window.tip().equals(b.window.tip())) throw new BlockConflict();
         require(a.equals(b),"FCH history providers disagree");
         return a.window;
@@ -47,7 +51,13 @@ final class FchHistory implements Source {
     // Ignore mutable future spend status on births. Preserve the actual outpoint for each input.
     private record Row(long height,int position,String txid,int index,String outpoint,
                        String owner,long units,String script,boolean spend) {}
-    private record Evidence(Window window,List<Row> rows) {}
+    private record Evidence(Window window,List<Row> rows,int stale) {
+        // The stale-label count is a diagnostic; the two peers must agree on everything else.
+        @Override public boolean equals(Object o) {
+            return o instanceof Evidence e && window.equals(e.window) && rows.equals(e.rows);
+        }
+        @Override public int hashCode() { return Objects.hash(window,rows); }
+    }
 
     private Evidence read(FapiClient client,Head after,Set<String> watches) {
         var source=new FapiSource(()->client,100,null);
@@ -56,7 +66,7 @@ final class FchHistory implements Source {
         Block anchor=headers.get(0);
         require(anchor.getHeight()==after.height(),"Missing FCH anchor");
         if (!after.hash().equals(anchor.getId())) throw new Fork();
-        if (through==after.height()) return new Evidence(new Window(after,after,List.of()),List.of());
+        if (through==after.height()) return new Evidence(new Window(after,after,List.of()),List.of(),0);
         Map<Long,Block> blocks=new LinkedHashMap<>();
         Head previous=after;
         for (Block b:headers.subList(1,headers.size())) {
@@ -70,6 +80,7 @@ final class FchHistory implements Source {
         }
 
         List<Row> rows=new ArrayList<>();
+        int stale=0;
         for (boolean spend:new boolean[]{false,true}) {
             // A chain of coinbase-only blocks has no ordinary inputs by construction.
             if (spend && blocks.values().stream().allMatch(b->b.getTxCount()==1)) continue;
@@ -83,8 +94,13 @@ final class FchHistory implements Source {
                 int position=spend?c.getSpendTxIndex():c.getBirthTxIndex();
                 int index=spend?c.getSpendIndex():c.getBirthIndex();
                 String outpoint=c.getBirthTxId()+":"+c.getBirthIndex();
-                require(b!=null && b.getId().equals(spend?c.getSpendBlockId():c.getBirthBlockId())
-                        && hex(txid) && hex(c.getBirthTxId()) && c.getBirthIndex()>=0 && seen.add(outpoint)
+                // The block label is not evidence: each transaction ID and position is proven
+                // against the verified header's Merkle root below. After a reorganization the
+                // FAPI index can keep the replaced block's label on an otherwise valid record.
+                String label=spend?c.getSpendBlockId():c.getBirthBlockId();
+                require(b!=null && hex(label),"Inconsistent FCH cash");
+                if (!b.getId().equals(label)) stale++;
+                require(hex(txid) && hex(c.getBirthTxId()) && c.getBirthIndex()>=0 && seen.add(outpoint)
                         && position>=(spend?1:0) && position<b.getTxCount() && index>=0
                         && c.getValue()>=0 && c.getOwner()!=null,"Inconsistent FCH cash");
                 String script=c.getLockScript();
@@ -136,6 +152,6 @@ final class FchHistory implements Source {
         require(cursor==rows.size(),"Unused FCH rows");
         Window result=new Window(after,previous,frames);
         result.verify(after);
-        return new Evidence(result,rows);
+        return new Evidence(result,rows,stale);
     }
 }

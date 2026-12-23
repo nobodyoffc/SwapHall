@@ -220,8 +220,8 @@ final class BchMonitor {
                     boolean firstHigher=left.height()>right.height();
                     return compact(p,firstHigher?left:right,p.names().get(firstHigher?0:1),h);
                 });
-                return range(after,cutoff,BchHistory.MAX_BLOCKS,
-                        end->new BchHistory(transport,end).readPair(p,after,watches));
+                return range(after,cutoff,BchHistory.MAX_BLOCKS,BCH_WINDOWS,
+                        (from,end)->new BchHistory(transport,end).readPair(p,from,watches));
             });
         } catch (Exception e) {
             if (e instanceof Lag) trace.verification="GAP_OVER_LIMIT";

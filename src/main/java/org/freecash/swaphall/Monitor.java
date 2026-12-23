@@ -14,11 +14,17 @@ import static org.freecash.swaphall.MonitorStore.*;
 /** Continuous public monitoring. No wallet, credentials for signing, relay or provider recharge. */
 final class Monitor implements AutoCloseable {
     enum Mode { PROVIDERS, WATCH }
-    record Settings(Mode mode,int intervalSeconds,int port) {
+    /**
+     * intervalSeconds paces the rounds and FCH. BCH is read when bchIntervalSeconds has passed
+     * since its last read, and in every round while it is behind or its last read failed.
+     */
+    record Settings(Mode mode,int intervalSeconds,int bchIntervalSeconds,int port) {
         Settings {
             require(mode!=null && intervalSeconds>=60 && intervalSeconds<=1800
+                    && bchIntervalSeconds>=intervalSeconds && bchIntervalSeconds<=3600
                     && port>=1024 && port<=65535,"Invalid monitor settings");
         }
+        Settings(Mode mode,int intervalSeconds,int port) { this(mode,intervalSeconds,intervalSeconds,port); }
     }
     record Round(long startedAt,long finishedAt,long elapsedMs,String result,Trace fch,Trace bch,
                  Status checkpoint,long retryAfter) {}
@@ -36,6 +42,8 @@ final class Monitor implements AutoCloseable {
     });
     private volatile Health health;
     private volatile boolean stopping;
+    private long lastBch=Long.MIN_VALUE;
+    private boolean bchCurrent;
 
     Monitor(Settings settings,MonitorStore store,Ledger ledger,Clock clock) throws SQLException {
         this.settings=settings;
@@ -90,14 +98,24 @@ final class Monitor implements AutoCloseable {
         Tips start=ledger==null?null:ledger.status().tips();
         Trace left=new Trace(), right=new Trace();
         long started=now(), nanos=System.nanoTime();
+        // A quiet BCH round costs no provider request: its checkpoint stands as an empty window.
+        boolean bchDue=start==null || !bchCurrent || lastBch==Long.MIN_VALUE
+                || started-lastBch>=settings.bchIntervalSeconds()-30;
         var a=pool.submit(()->fetch(sources,Network.FCH,start,left));
-        var b=pool.submit(()->fetch(sources,Network.BCH,start,right));
-        Chain fch=a.get(), bch=b.get();
+        var b=bchDue?pool.submit(()->fetch(sources,Network.BCH,start,right)):null;
+        Chain fch=a.get(), bch;
+        if (b!=null) bch=b.get();
+        else {
+            right.verification="NOT_DUE";
+            Head at=start.bch();
+            bch=new Chain(at,new Window(at,at,List.of()));
+        }
         if (stopping) return health();
         boolean freeze="HASH_CONFLICT".equals(left.issue) || "HASH_CONFLICT".equals(right.issue);
         String result;
         // Suppress the mobile feed while a new checkpoint is being published.
         if (ledger!=null) health=new Health("WATCH",false,true,false,"COMMITTING",health.latest(),previous,health.providers());
+        if (bch==null) bchCurrent=false;
         if (fch==null || bch==null) {
             if (ledger!=null) ledger.fail(freeze);
             result=freeze?"FROZEN":"PAUSED";
@@ -105,7 +123,12 @@ final class Monitor implements AutoCloseable {
         else {
             try {
                 ledger.commit(start,fch.window(),bch.window());
-                result=ledger.status().tips().equals(new Tips(fch.common(),bch.common()))?"CURRENT":"CATCHING_UP";
+                var tips=ledger.status().tips();
+                result=tips.equals(new Tips(fch.common(),bch.common()))?"CURRENT":"CATCHING_UP";
+                if (bchDue) {
+                    lastBch=started;
+                    bchCurrent=tips.bch().equals(bch.common());
+                }
             } catch (IllegalArgumentException | ArithmeticException | Fork e) {
                 ledger.fail(true);
                 freeze=true;
@@ -129,10 +152,16 @@ final class Monitor implements AutoCloseable {
 
     static Settings readSettings(Path dir) throws Exception {
         var json=AuditArchive.read(dir.resolve("monitor.json"),JsonObject.class);
-        require(json.keySet().equals(Set.of("mode","intervalSeconds","port"))
+        boolean bch=json.has("bchIntervalSeconds");
+        require(json.keySet().equals(bch?Set.of("mode","intervalSeconds","bchIntervalSeconds","port")
+                        :Set.of("mode","intervalSeconds","port"))
                 && json.getAsJsonPrimitive("intervalSeconds").isNumber()
+                && (!bch || json.getAsJsonPrimitive("bchIntervalSeconds").isNumber())
                 && json.getAsJsonPrimitive("port").isNumber(),"Wrong monitor fields");
-        return JSON.fromJson(json,Settings.class);
+        var mode=Mode.valueOf(json.get("mode").getAsString());
+        int interval=json.get("intervalSeconds").getAsBigDecimal().intValueExact();
+        return new Settings(mode,interval,bch?json.get("bchIntervalSeconds").getAsBigDecimal().intValueExact():interval,
+                json.get("port").getAsBigDecimal().intValueExact());
     }
     static Config readWatch(Path dir) throws Exception {
         var input=AuditArchive.read(dir.resolve("hall.json"),JsonObject.class);

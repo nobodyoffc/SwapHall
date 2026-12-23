@@ -19,6 +19,8 @@ final class MonitorSources {
         Long gap;
         Head common;
         String issue;
+        /** FCH records whose block label named another block at that height; proven by Merkle root. */
+        Integer staleLabels;
     }
     static final class Conflict extends Exception {}
     static final class Lag extends Exception {}
@@ -43,22 +45,36 @@ final class MonitorSources {
         }
     }
 
+    /** Consecutive windows read in one round while catching up. */
+    static final int FCH_WINDOWS=10, BCH_WINDOWS=1;
+
     // Never advance a checkpoint from a tip alone. An unchanged hash is a quiet window.
-    static Chain range(Head after,Head common,int limit,Reader source) throws Exception {
+    // While behind, read up to `windows` consecutive windows of at most `limit` blocks each and
+    // join them; each window is verified from the tip of the one before.
+    static Chain range(Head after,Head common,int limit,int windows,Reader source) throws Exception {
+        require(limit>0 && windows>0,"Invalid scan range");
         if (after==null) return new Chain(common,null);
         if (common.height()<after.height()) throw new Behind();
         if (common.height()==after.height()) {
             if (!common.equals(after)) throw new Fork();
             return new Chain(common,new Window(after,after,List.of()));
         }
-        long end=after.height()+Math.min(limit,common.height()-after.height());
-        Window window=source.read(end);
-        window.verify(after);
-        require(window.tip().height()==end,"Wrong scanned height");
-        if (end==common.height() && !common.equals(window.tip())) throw new Conflict();
-        return new Chain(common,window);
+        Head at=after;
+        List<Frame> frames=new ArrayList<>();
+        for (int n=0;n<windows && at.height()<common.height();n++) {
+            long end=at.height()+Math.min(limit,common.height()-at.height());
+            Window window=source.read(at,end);
+            window.verify(at);
+            require(window.tip().height()==end,"Wrong scanned height");
+            frames.addAll(window.frames());
+            at=window.tip();
+        }
+        if (at.height()==common.height() && !common.equals(at)) throw new Conflict();
+        Window joined=new Window(after,at,frames);
+        joined.verify(after);
+        return new Chain(common,joined);
     }
-    interface Reader { Window read(long end) throws Exception; }
+    interface Reader { Window read(Head from,long end) throws Exception; }
 
     private static final class FchPeer {
         final String host;
@@ -99,8 +115,14 @@ final class MonitorSources {
             Head cutoff=common(left,right,trace,
                     h->(left.height()>right.height()?a:b).check.block(h));
             a.client.phase=b.client.phase="BLOCK";
-            return range(after,cutoff,FchHistory.MAX_BLOCKS,
-                    end->new FchHistory(a.client,b.client,end).read(after,addresses));
+            return range(after,cutoff,FchHistory.MAX_BLOCKS,FCH_WINDOWS,(from,end)->{
+                var history=new FchHistory(a.client,b.client,end);
+                try { return history.read(from,addresses); }
+                finally {
+                    if (history.staleLabels>0)
+                        trace.staleLabels=(trace.staleLabels==null?0:trace.staleLabels)+history.staleLabels;
+                }
+            });
         } finally {
             if (a.client!=null) trace.operations.addAll(a.client.operations);
             if (b.client!=null) trace.operations.addAll(b.client.operations);

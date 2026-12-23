@@ -44,9 +44,36 @@ class MonitorTest {
             assertEquals(x,common(x,high,t,h->{ assertEquals(41,h); return x; }));
             assertThrows(Conflict.class,()->common(high,x,t,h->new Head(41,digest("other"))));
         }
-        assertTrue(range(x,x,3,h->{ throw new AssertionError(); }).window().frames().isEmpty());
-        assertThrows(Fork.class,()->range(x,new Head(41,digest("fork")),3,h->null));
-        assertThrows(Behind.class,()->range(x,new Head(40,digest("old")),3,h->null));
+        assertTrue(range(x,x,3,1,(f,h)->{ throw new AssertionError(); }).window().frames().isEmpty());
+        assertThrows(Fork.class,()->range(x,new Head(41,digest("fork")),3,1,(f,h)->null));
+        assertThrows(Behind.class,()->range(x,new Head(40,digest("old")),3,1,(f,h)->null));
+    }
+
+    private static Head chainAt(long h) { return new Head(h,digest("chain"+h)); }
+    private static Window chainWindow(Head from,long end) {
+        List<Frame> frames=new ArrayList<>();
+        for (long h=from.height()+1;h<=end;h++) frames.add(new Frame(chainAt(h),chainAt(h-1).hash(),100+h,List.of()));
+        return new Window(from,chainAt(end),frames);
+    }
+
+    @Test void catchingUpReadsConsecutiveWindowsInOneRound() throws Exception {
+        Head after=chainAt(40);
+        List<Long> starts=new ArrayList<>();
+        MonitorSources.Reader reader=(from,end)->{ starts.add(from.height()); return chainWindow(from,end); };
+        var two=range(after,chainAt(60),6,2,reader);
+        assertEquals(List.of(40L,46L),starts);
+        assertEquals(chainAt(52),two.window().tip());
+        assertEquals(12,two.window().frames().size());
+        starts.clear();
+        var all=range(after,chainAt(60),6,10,reader);
+        assertEquals(List.of(40L,46L,52L,58L),starts);
+        assertEquals(chainAt(60),all.window().tip());
+        all.window().verify(after);
+        // The common tip must be the block actually reached.
+        assertThrows(Conflict.class,()->range(after,new Head(60,digest("other")),6,10,reader));
+        // Each window must start where the previous one ended.
+        assertThrows(Fork.class,()->range(after,chainAt(60),6,10,(from,end)->chainWindow(chainAt(from.height()+1),end+1)));
+        assertThrows(IllegalArgumentException.class,()->range(after,chainAt(60),6,0,reader));
     }
 
     @Test void bchParallelPrefetchReusesHistoryAndChecksTheLowerBlock() throws Exception {
@@ -118,6 +145,49 @@ class MonitorTest {
             assertEquals(3,h.totals().rounds());
         }
         assertEquals(1800,Monitor.delay(60,15));
+    }
+
+    @Test void bchIsReadOnItsOwnIntervalWithoutProviderCallsInBetween() throws Exception {
+        var paced=new Monitor.Settings(Monitor.Mode.WATCH,60,180,8787);
+        List<Long> bchReads=new ArrayList<>();
+        boolean[] failBch={false};
+        Monitor.Fetch counting=(n,anchor,addresses,t)->{
+            if (n==Network.BCH) {
+                bchReads.add(time);
+                if (failBch[0]) throw new java.io.IOException("down");
+            }
+            return capture(n,anchor,addresses,t);
+        };
+        try (var db=ledger();var s=store();var m=new Monitor(paced,s,db,clock)) {
+            for (int round=0;round<4;round++) {
+                var h=m.poll(counting);
+                assertEquals("CURRENT",h.state());
+                if (round==1) assertEquals("NOT_DUE",h.latest().getAsJsonObject("bch").get("verification").getAsString());
+                time+=60;
+            }
+            // Read at 1000, quiet at 1060 and 1120, due again at 1180.
+            assertEquals(List.of(1000L,1180L),bchReads);
+            failBch[0]=true;
+            time=1360;
+            assertEquals("PAUSED",m.poll(counting).state());
+            failBch[0]=false;
+            // The retry comes 120 s later, before BCH is due again: a failed read is retried anyway.
+            time=1480;
+            assertEquals("CURRENT",m.poll(counting).state());
+            time=1540;
+            m.poll(counting);
+            assertEquals(List.of(1000L,1180L,1360L,1480L),bchReads);
+        }
+        Files.writeString(dir.resolve("monitor.json"),
+                "{\"mode\":\"WATCH\",\"intervalSeconds\":360,\"bchIntervalSeconds\":1200,\"port\":8787}");
+        var read=Monitor.readSettings(dir);
+        assertEquals(360,read.intervalSeconds());
+        assertEquals(1200,read.bchIntervalSeconds());
+        assertThrows(IllegalArgumentException.class,()->new Monitor.Settings(Monitor.Mode.WATCH,360,300,8787));
+        assertThrows(IllegalArgumentException.class,()->new Monitor.Settings(Monitor.Mode.WATCH,360,3601,8787));
+        Files.writeString(dir.resolve("monitor.json"),
+                "{\"mode\":\"WATCH\",\"intervalSeconds\":360,\"bchInterval\":1200,\"port\":8787}");
+        assertThrows(IllegalArgumentException.class,()->Monitor.readSettings(dir));
     }
 
     @Test void conflictPersistsWithoutPolling() throws Exception {
