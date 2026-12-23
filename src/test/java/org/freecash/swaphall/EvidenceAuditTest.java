@@ -26,7 +26,7 @@ class EvidenceAuditTest {
         return new At(n,height,digest("block"+height),height*10,pos,digest(label));
     }
     static Notice publication(String op,int pos,String fee) {
-        var limits=Map.of("confirmations","2","minInput","2000","maxInput","90000","maxNetworkFee","100");
+        var limits=Map.of("confirmations","2","minInput","3000","maxInput","90000","maxNetworkFee","100");
         var params=Map.of("swapDealerDid",DID,"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
                 "pair",List.of("FCH","BCH"),"amm","x*y=k","swapFee","20","hallFee","5",
                 "refundFee",Map.of("FCH",fee,"BCH","500"),"limits",Map.of("FCH",limits,"BCH",limits));
@@ -96,6 +96,12 @@ class EvidenceAuditTest {
     static final Candidate HOLD=candidate("hold",FCH,DEALER,RECOVERY,5000,107,6);
     static final Candidate RETURN=candidate("refund",FCH,RECOVERY,PAYER,4000,110,3);
     static String status(Candidate... cs) { return evaluate(ORDER,4,List.of(cs)).status(); }
+
+    @Test void dustCutoffIsTheRefundFeePlusTheRelayMinimum() {
+        // FCH refund fee 1000: 1,545 would refund 545, below the 546 relay minimum.
+        assertEquals("BELOW_REFUND_CUTOFF",evaluate(new Order(DEPOSIT,POLICY.id(),1545,PAYER,TERMS),4,List.of()).status());
+        assertEquals("NO_SETTLEMENT_IN_RANGE",evaluate(new Order(DEPOSIT,POLICY.id(),1546,PAYER,TERMS),4,List.of()).status());
+    }
 
     @Test void recognizesConfirmedAndPendingTransfersWithoutClaimingPricingCorrectness() {
         assertEquals("PAYOUT_OBSERVED",status(PAY,PAY));

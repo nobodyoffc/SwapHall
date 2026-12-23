@@ -11,7 +11,12 @@ import static org.freecash.swaphall.SignedSpend.*;
 
 /** A deliberately narrow, pinned FCH/BCH service profile for the observation lab. */
 final class ServiceHistory {
-    record Side(int confirmations,long refundFee,long minInput,long maxInput,long maxNetworkFee) {}
+    record Side(int confirmations,long refundFee,long minInput,long maxInput,long maxNetworkFee) {
+        /** A payment whose refund would fall below the relay minimum is dust the dealer keeps. */
+        boolean dust(long amount) { return amount-refundFee<RELAY_MINIMUM; }
+    }
+    /** Smallest relayable P2PKH output on FCH and BCH, in base units. */
+    static final long RELAY_MINIMUM=546;
     record Terms(String revision,String dealer,String vault,String recovery,int swapBps,int hallBps,
                  long maxExecutionDelaySec,Side fch,Side bch) {
         Side side(Network n) { return n==Network.FCH ? fch : bch; }
@@ -150,7 +155,8 @@ final class ServiceHistory {
         JsonObject l=limits.getAsJsonObject(code);
         Side s=new Side(Math.toIntExact(units(l,"confirmations")),units(fees,code),
                 units(l,"minInput"),units(l,"maxInput"),units(l,"maxNetworkFee"));
-        check(s.confirmations>0 && s.minInput>s.refundFee && s.maxInput>=s.minInput,"Invalid asset limits");
+        // Every swappable payment must stay refundable if its execution fails.
+        check(s.confirmations>0 && s.refundFee>=0 && !s.dust(s.minInput) && s.maxInput>=s.minInput,"Invalid asset limits");
         return s;
     }
     private static String text(JsonObject o,String field) {

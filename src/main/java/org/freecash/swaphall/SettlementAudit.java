@@ -84,7 +84,7 @@ final class SettlementAudit {
                 check(order.amount>=side.minInput() && order.amount<=side.maxInput(),"Payment outside swap limits");
                 check(tx.fee()<=terms.side(at.network()).maxNetworkFee(),"Network fee exceeds cap");
             } else if (custody) {
-                check(order.amount>side.refundFee() && received==order.amount,"Unexpected Recovery amount");
+                check(!side.dust(order.amount) && received==order.amount,"Unexpected Recovery amount");
             } else {
                 check(received==order.amount-side.refundFee(),"Refund does not match original fixed fee");
             }
@@ -117,6 +117,6 @@ final class SettlementAudit {
         }
         if (hold!=null) return new Result(hold.depth>=side.confirmations()?
                 "IN_RECOVERY":"HOLD_CONFIRMING",hold,null);
-        return new Result(order.amount<=side.refundFee()?"BELOW_REFUND_CUTOFF":"NO_SETTLEMENT_IN_RANGE",null,null);
+        return new Result(side.dust(order.amount)?"BELOW_REFUND_CUTOFF":"NO_SETTLEMENT_IN_RANGE",null,null);
     }
 }
