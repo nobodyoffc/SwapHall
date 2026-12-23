@@ -25,11 +25,16 @@ public final class Model {
     }
 
     public record Side(String dealer, String vault, String recovery, long openingDealer,
-                       long openingVault, long openingRecovery, int confirmations, long refundFee) {
+                       long openingVault, long openingRecovery, int confirmations, long refundFee,
+                       long minInput, long payoutFee, int exposureBps) {
+        /** The smallest output relayed on FCH and BCH: a refund must leave at least this much. */
+        public static final long RELAY_MINIMUM = 546;
         public Side {
             require(label(dealer) && label(vault) && label(recovery), "Missing watch address");
             require(openingDealer >= 0 && openingVault >= 0 && openingRecovery >= 0
                     && confirmations > 0 && refundFee >= 0, "Invalid side");
+            require(payoutFee >= 0 && minInput >= Math.addExact(refundFee, RELAY_MINIMUM)
+                    && exposureBps > 0 && exposureBps <= 10_000, "Invalid published limits");
             Math.addExact(openingDealer, openingVault);
         }
         String address(Role role) {

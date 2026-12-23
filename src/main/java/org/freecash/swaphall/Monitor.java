@@ -184,8 +184,10 @@ final class Monitor implements AutoCloseable {
             for (String asset:List.of("fch","bch")) {
                 var side=dealer.getAsJsonObject(asset);
                 require(side.keySet().equals(Set.of("dealer","vault","recovery","openingDealer","openingVault",
-                        "openingRecovery","confirmations","refundFee")),"Missing side fields");
-                for (String field:List.of("openingDealer","openingVault","openingRecovery","confirmations","refundFee"))
+                        "openingRecovery","confirmations","refundFee","minInput","payoutFee","exposureBps")),
+                        "Missing side fields");
+                for (String field:List.of("openingDealer","openingVault","openingRecovery","confirmations","refundFee",
+                        "minInput","payoutFee","exposureBps"))
                     require(side.getAsJsonPrimitive(field).isNumber(),"Missing integer balance or terms");
                 var block=input.getAsJsonObject("start").getAsJsonObject(asset);
                 require(block.keySet().equals(Set.of("height","hash")) && block.getAsJsonPrimitive("height").isNumber(),

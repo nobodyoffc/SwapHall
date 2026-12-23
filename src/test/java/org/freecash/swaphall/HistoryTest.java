@@ -457,8 +457,8 @@ class HistoryTest {
     @Test void bothHistorySourcesMustAgreeBeforePublishingPayment() throws Exception {
         String owner="owner", hall=digest("hall"), sid=digest("dealer");
         byte[] v=HexFormat.of().parseHex("34".repeat(20)), r=HexFormat.of().parseHex("56".repeat(20));
-        var f=new Side(fid,KeyTools.hash160ToFchAddr(v),KeyTools.hash160ToFchAddr(r),0,0,0,1,1);
-        var b=new Side(bch,KeyTools.hash160ToBchBech32Addr(v),KeyTools.hash160ToBchBech32Addr(r),11,0,0,1,1);
+        var f=new Side(fid,KeyTools.hash160ToFchAddr(v),KeyTools.hash160ToFchAddr(r),0,0,0,1,1,547,262,2000);
+        var b=new Side(bch,KeyTools.hash160ToBchBech32Addr(v),KeyTools.hash160ToBchBech32Addr(r),11,0,0,1,1,547,262,2000);
         var d=new Dealer(sid,owner,hall,digest("revision"),20,5,f,b);
         assertTrue(RegistrationCheck.pairedAddresses(d));
         Config c=new Config(hall,List.of(owner),new Tips(anchor,anchor),List.of(d));

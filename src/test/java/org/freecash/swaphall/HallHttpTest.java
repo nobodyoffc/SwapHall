@@ -157,7 +157,7 @@ class HallHttpTest {
     @Test void oneScanCoversBothDealersAndTokensCannotSwitchFeeds() throws Exception {
         Config example = LedgerTest.config();
         Dealer one = example.dealers().get(0);
-        Side side = new Side("second","second-vault","second-recovery",0,0,0,1,500);
+        Side side = new Side("second","second-vault","second-recovery",0,0,0,1,500,1046,262,2000);
         Dealer two = new Dealer(digest("dealer2"),one.owner(),example.hallId(),digest("rev2"),15,5,side,side);
         Config c = new Config(example.hallId(),example.allowedOwners(),example.start(),List.of(one,two));
         String other = digest("second token");
