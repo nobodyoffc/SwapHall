@@ -26,7 +26,7 @@ class EvidenceAuditTest {
         return new At(n,height,digest("block"+height),height*10,pos,digest(label));
     }
     static Notice publication(String op,int pos,String fee) {
-        var limits=Map.of("confirmations","2","minInput","3000","payoutFee","262","exposureBps","2000");
+        var limits=Map.of("confirmations","2","minInput","3000","payoutFee","294","exposureBps","2000");
         var params=Map.of("swapDealerDid",DID,"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
                 "pair",List.of("FCH","BCH"),"amm","x*y=k","swapFee","20","hallFee","5",
                 "refundFee",Map.of("FCH",fee,"BCH","500"),"limits",Map.of("FCH",limits,"BCH",limits));
@@ -87,9 +87,9 @@ class EvidenceAuditTest {
                 JSON.toJsonTree(Map.of("op",op,"sids",List.of(SID))).getAsJsonObject());
     }
     static Candidate candidate(String action,Network n,String from,String to,long amount,int h,long depth) {
-        Output marker=new Output(0,"6a20"+digest("MySwap/1|"+ORDER.id()+"|"+action));
-        // One input, recipient, reference and change: 10 + 141 + 2 * 34 + 43 = 262 bytes at 1 unit per byte.
-        var tx=new Spend(List.of(from),List.of(new Output(amount,script(to)),marker,new Output(100,script(from))),262);
+        Output marker=new Output(0,referenceScript(digest("MySwap/1|"+ORDER.id()+"|"+action)));
+        // One input, recipient, reference and change: 10 + 141 + 2 * 34 + 75 = 294 bytes at 1 unit per byte.
+        var tx=new Spend(List.of(from),List.of(new Output(amount,script(to)),marker,new Output(100,script(from))),294);
         return new Candidate(at(n,h,2,action+h+from),depth,tx);
     }
     static final Candidate PAY=candidate("pay",BCH,DEALER,PAYER,55,110,3);
@@ -134,11 +134,11 @@ class EvidenceAuditTest {
         assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,VAULT,4000,110,3)));
         List<Output> extra=new ArrayList<>(PAY.spend().outputs());
         extra.add(new Output(1,script(VAULT)));
-        assertThrows(Conflict.class,()->status(new Candidate(PAY.at(),3,new Spend(List.of(DEALER),extra,262))));
+        assertThrows(Conflict.class,()->status(new Candidate(PAY.at(),3,new Spend(List.of(DEALER),extra,294))));
     }
     @Test void publishedLimitsCarryTheFixedPayoutFeeAndExposureShare() {
         var good=TERMS.fch();
-        assertEquals(262,good.payoutFee());
+        assertEquals(294,good.payoutFee());
         assertEquals(2000,good.exposureBps());
         assertEquals(18000,good.exposureLimit(90000));
         String[][] bad={{"exposureBps","0"},{"exposureBps","10001"},{"minInput","1045"},{"payoutFee","-1"}};

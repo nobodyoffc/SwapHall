@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.freecash.swaphall.Model.referenceScript;
 
 /** Shared MySwap/1 settlement references. The file is a copy of MySwap protocols/wallet-status-vectors.json. */
 class WalletStatusVectorsTest {
@@ -22,7 +23,7 @@ class WalletStatusVectorsTest {
             // The audit recognises each settlement by its 32-byte OP_RETURN reference.
             Map<String, String> expected = new HashMap<>();
             for (String action : List.of("pay", "hold", "refund"))
-                expected.put("6a20" + v.get(action).getAsString(), action);
+                expected.put(referenceScript(v.get(action).getAsString()), action);
             assertEquals(expected, new SettlementAudit.Order(null, id, 0, null, null).references(), id);
         }
     }

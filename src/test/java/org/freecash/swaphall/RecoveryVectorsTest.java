@@ -52,7 +52,7 @@ class RecoveryVectorsTest {
         String from = key(e.get("signer").getAsString());
         Network n = e.has("asset") ? Network.valueOf(e.get("asset").getAsString()) : FCH;
         var tx = new Spend(List.of(from), List.of(new Output(e.get("amount").getAsLong(), script(key(e.get("to").getAsString()))),
-                new Output(0, "6a20" + digest("MySwap/1|" + id + "|" + action)), new Output(100, script(from))), 262);
+                new Output(0, referenceScript(digest("MySwap/1|" + id + "|" + action))), new Output(100, script(from))), 294);
         long depth = e.has("confirmed") && !e.get("confirmed").getAsBoolean() ? 1 : 6;
         return new Candidate(at(n, height, 2, name), depth, tx);
     }

@@ -17,7 +17,7 @@ final class SettlementAudit {
         Map<String,String> references() {
             Map<String,String> map=new HashMap<>();
             for (String action:List.of("pay","hold","refund"))
-                map.put("6a20"+digest("MySwap/1|"+id+"|"+action),action);
+                map.put(referenceScript(digest("MySwap/1|"+id+"|"+action)),action);
             return map;
         }
     }

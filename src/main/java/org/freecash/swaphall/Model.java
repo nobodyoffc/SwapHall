@@ -166,6 +166,15 @@ public final class Model {
     static void require(boolean ok, String message) {
         if (!ok) throw new IllegalArgumentException(message);
     }
+    /**
+     * The settlement reference's output script: OP_RETURN pushing the digest's 64 lowercase hex
+     * characters as text (6a40...). Text since 2026-12-23, the form Safe writes.
+     */
+    static String referenceScript(String digest) {
+        require(digest!=null && digest.matches("[0-9a-f]{64}"),"Invalid settlement reference");
+        return "6a40"+HexFormat.of().formatHex(digest.getBytes(StandardCharsets.US_ASCII));
+    }
+
     static String digest(String data) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
