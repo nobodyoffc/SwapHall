@@ -19,15 +19,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class HistoryTest {
     @TempDir Path dir;
-    // Real byte strings, so that the IDs are their double-SHA256 as a node reports them.
-    static final String txHex=HexFormat.of().formatHex("payment".getBytes()),
+    static final String pkh="12".repeat(20), script="76a914"+pkh+"88ac";
+    /** A serialized transaction: version 1, inputs (txid, index), outputs (units, script), locktime 0. */
+    static String rawTx(List<String[]> inputs,List<Object[]> outputs) {
+        var b=new StringBuilder("01000000").append(String.format("%02x",inputs.size()));
+        for (String[] in:inputs) {
+            byte[] id=HexFormat.of().parseHex(in[0]);
+            for (int i=id.length-1;i>=0;i--) b.append(String.format("%02x",id[i]));
+            b.append(String.format("%02x000000",Integer.parseInt(in[1]))).append("00ffffffff");
+        }
+        b.append(String.format("%02x",outputs.size()));
+        for (Object[] out:outputs) {
+            long v=(Long)out[0];
+            for (int i=0;i<8;i++) b.append(String.format("%02x",(v>>>(8*i))&0xff));
+            String sc=(String)out[1];
+            b.append(String.format("%02x",sc.length()/2)).append(sc);
+        }
+        return b.append("00000000").toString();
+    }
+    // Real serialized transactions, so that the IDs are their double-SHA256 as a node or an
+    // Electrum server reports them. The parent pays 11 units to the watched script at output 1.
+    static final String parentHex=rawTx(List.<String[]>of(new String[]{digest("grandparent"),"0"}),
+            List.<Object[]>of(new Object[]{5L,"51"},new Object[]{11L,script}));
+    static final String parent=BlockProof.hash(HexFormat.of().parseHex(parentHex));
+    static final String txHex=rawTx(List.<String[]>of(new String[]{parent,"1"}),List.<Object[]>of(new Object[]{10L,script})),
             coinHex=HexFormat.of().formatHex("reward".getBytes());
     static final String tx=BlockProof.hash(HexFormat.of().parseHex(txHex)),
-            coin=BlockProof.hash(HexFormat.of().parseHex(coinHex)), parent=digest("prevout");
+            coin=BlockProof.hash(HexFormat.of().parseHex(coinHex));
     static final Head anchor=new Head(40,digest("anchor"));
     static final String version="20000000",root=BlockProof.root(List.of(coin,tx));
     static final String hash=BlockProof.header(version,anchor.hash(),root,101,1,2);
-    static final String pkh="12".repeat(20), script="76a914"+pkh+"88ac";
+    static final String headerHex=HexFormat.of().formatHex(BlockProof.headerBytes(version,anchor.hash(),root,101,1,2));
     static final String fid=KeyTools.hash160ToFchAddr(pkh);
     static final String bch=KeyTools.hash160ToBchBech32Addr(HexFormat.of().parseHex(pkh));
 
@@ -179,6 +201,13 @@ class HistoryTest {
             {"txid":"%s","hex":"%s","vin":[{"txid":"%s","vout":1,"prevout":{"value":0.00000011,"scriptPubKey":{"hex":"%s"}}}],
              "vout":[{"value":0.00000010,"n":0,"scriptPubKey":{"hex":"%s"}}]}]}
           """,hash,anchor.hash(),root,coin,coinHex,tx,txHex,parent,script,script);
+        // Electrum: a confirmed entry and a pending one; the payment is at position 1 under the coinbase.
+        final JsonObject electrumHistory=json("""
+          {"history":[{"tx_hash":"%s","height":41},{"tx_hash":"%s","height":0}]}
+          """,tx,digest("mempool"));
+        final JsonObject electrumProof=json("""
+          {"block_height":41,"pos":1,"merkle":["%s"]}
+          """,coin);
         int requests,backup;
         String offline="none";
         @Override public JsonObject read(String url) throws Exception {
@@ -194,6 +223,12 @@ class HistoryTest {
                 return json("{'chain':'main','bestblockhash':'%s','initialblockdownload':false,'blocks':41}",hash);
             if (url.equals(NODE+"block/41")) return node;
             if (url.equals(NODE+"hash/41")) return json("{'height':41,'hash':'%s'}",hash);
+            if (url.equals(BchElectrum.TIP) || url.equals(ELECTRUM+"header/41"))
+                return json("{'height':41,'hex':'%s'}",headerHex);
+            if (url.equals(ELECTRUM+"history/"+BchHistory.scriptHash(bch))) return electrumHistory;
+            if (url.equals(ELECTRUM+"tx/"+tx)) return json("{'hex':'%s'}",txHex);
+            if (url.equals(ELECTRUM+"tx/"+parent)) return json("{'hex':'%s'}",parentHex);
+            if (url.equals(ELECTRUM+"merkle/"+tx+"/41")) return electrumProof;
             if (url.equals(BOOK+"tx/"+tx)) return bookTx;
             if (url.equals(BOOK+"tx/"+parent)) return bookPrev;
             if (url.equals(ACTOR+"blockchain/getBlockchainInfo"))
@@ -247,6 +282,79 @@ class HistoryTest {
         assertEquals(expected,BchProviders.verified(NODE,replies,read));
         assertEquals(List.of("Blockchair","ActorForth"),names.get(0));
         assertTrue(replies.backup>0);
+    }
+
+    @Test void electrumAndActorForthAgreeWithoutBlockchair() throws Exception {
+        var expected=new BchHistory(new BchReplies(),41).read(anchor,Set.of(bch));
+        var replies=new BchReplies();
+        List<List<String>> names=new ArrayList<>();
+        BchProviders.Read<Window> read=p->{
+            var w=new BchHistory(replies,41).readPair(p,anchor,Set.of(bch));
+            names.add(p.names());
+            return w;
+        };
+        assertEquals(expected,BchProviders.verified(ELECTRUM,replies,read));
+        assertEquals(List.of("Electrum","ActorForth"),names.get(0));
+        assertEquals(0,replies.backup);
+        replies.offline=ELECTRUM;
+        names.clear();
+        assertEquals(expected,BchProviders.verified(ELECTRUM,replies,read));
+        assertEquals(List.of("Blockchair","ActorForth"),names.get(0));
+    }
+
+    @Test void electrumEvidenceIsCheckedByHashing() {
+        for (int c=0;c<6;c++) {
+            var replies=new BchReplies() {
+                int variant;
+                @Override public JsonObject read(String url) throws Exception {
+                    var r=super.read(url);
+                    if (variant==1 && url.equals(ELECTRUM+"tx/"+tx)) return json("{'hex':'%s'}",parentHex);
+                    if (variant==2 && url.equals(ELECTRUM+"tx/"+parent)) return json("{'hex':'%s'}",txHex);
+                    if (variant==3 && url.equals(ELECTRUM+"header/41"))
+                        return json("{'height':41,'hex':'%s'}",HexFormat.of().formatHex(
+                                BlockProof.headerBytes(version,anchor.hash(),root,101,1,3)));
+                    return r;
+                }
+            };
+            replies.variant=c;
+            switch (c) {
+                case 0 -> replies.electrumProof.addProperty("pos",0);
+                case 4 -> replies.electrumHistory.getAsJsonArray("history").remove(0);
+                case 5 -> replies.electrumHistory.getAsJsonArray("history").get(0).getAsJsonObject().addProperty("height",40);
+                default -> {}
+            }
+            BchProviders.Read<Window> read=p->new BchHistory(replies,41).readPair(p,anchor,Set.of(bch));
+            assertThrows(IllegalArgumentException.class,()->BchProviders.verified(ELECTRUM,replies,read),"case "+c);
+            assertEquals(0,replies.backup,"case "+c);
+        }
+    }
+
+    @Test void rawTransactionsAndBranchesParse() {
+        var parsed=BchRawTx.parse(HexFormat.of().parseHex(txHex));
+        assertEquals(List.of(new BchRawTx.Outpoint(parent,1)),parsed.inputs());
+        assertEquals(List.of(new BchTransfer.Output(10,script)),parsed.outputs());
+        assertThrows(IllegalArgumentException.class,()->BchRawTx.parse(HexFormat.of().parseHex(txHex+"00")));
+        assertThrows(IllegalArgumentException.class,()->BchRawTx.parse(HexFormat.of().parseHex(txHex.substring(0,40))));
+        // A CashTokens output: prefix, category, bitfield 0x10 (amount only), amount 1000, then P2PKH.
+        String token="ef"+"cd".repeat(32)+"10"+"fde803";
+        var withToken=BchRawTx.parse(HexFormat.of().parseHex(rawTx(List.<String[]>of(new String[]{parent,"1"}),
+                List.<Object[]>of(new Object[]{800L,token+script}))));
+        assertEquals(List.of(new BchTransfer.Output(800,script)),withToken.outputs());
+        // An NFT with a 2-byte commitment and no amount.
+        assertArrayEquals(HexFormat.of().parseHex(script),BchRawTx.lockingScript(
+                HexFormat.of().parseHex("ef"+"cd".repeat(32)+"60"+"02abcd"+script)));
+        for (String bad:List.of("ef"+"cd".repeat(32)+"00","ef"+"cd".repeat(32)+"80","ef"+"cd".repeat(32)+"40"+"01ab",
+                "ef"+"cd".repeat(32)+"1000","ef"+"cd".repeat(31)))
+            assertThrows(IllegalArgumentException.class,()->BchRawTx.lockingScript(HexFormat.of().parseHex(bad+script)),bad);
+        assertEquals(root,BlockProof.branch(tx,1,List.of(coin)));
+        assertEquals(root,BlockProof.branch(coin,0,List.of(tx)));
+        assertNotEquals(root,BlockProof.branch(tx,0,List.of(coin)));
+        assertThrows(IllegalArgumentException.class,()->BlockProof.branch(tx,2,List.of(coin)));
+        var header=BlockProof.rawHeader(headerHex);
+        assertEquals(hash,header.hash());
+        assertEquals(anchor.hash(),header.parent());
+        assertEquals(root,header.root());
+        assertEquals(101,header.time());
     }
 
     @Test void nodeEvidenceIsCheckedAndNeverReplacedWhenItDisagrees() {

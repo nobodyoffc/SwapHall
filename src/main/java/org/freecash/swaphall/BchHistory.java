@@ -48,6 +48,14 @@ final class BchHistory implements Source {
             require(result==null || result.equals(other),"BCH block providers disagree");
             result=other;
         }
+        if (p.electrum()) {
+            // Electrum supplies the raw header only; ActorForth's transaction list is proven against it.
+            require(p.actor() && result!=null,"Electrum needs ActorForth's block");
+            var raw=BlockProof.rawHeader(p.get(ELECTRUM,"header/"+height).get("hex").getAsString());
+            if (!raw.hash().equals(result.head().hash())) throw new BlockConflict();
+            require(raw.parent().equals(result.previous()) && raw.root().equals(BlockProof.root(result.ids()))
+                    && raw.time()==result.time(),"BCH providers disagree on block");
+        }
         if (p.chair()) {
             JsonObject row=p.chairData("dashboards/block/"+height,height).getAsJsonObject(Long.toString(height));
             JsonObject block=row.getAsJsonObject("block");
@@ -193,7 +201,8 @@ final class BchHistory implements Source {
         Map<String,Set<String>> claims=new TreeMap<>();
         Map<String,JsonObject> details=new HashMap<>();
         for (String address:new TreeSet<>(addresses)) {
-            Set<String> ids=p.book() || p.node()?hits.getOrDefault(address,Set.of()):chairIds(p,address,blocks.keySet());
+            Set<String> ids=p.book() || p.node()?hits.getOrDefault(address,Set.of())
+                    :p.electrum()?electrumIds(p,address,blocks):chairIds(p,address,blocks.keySet());
             if (p.actor()) {
                 var actor=actorRows(p.get(ACTOR,"address/transactions/bitcoincash:"+address),address,blocks);
                 require(ids.equals(actor.keySet()),"BCH providers disagree on address history");
@@ -234,6 +243,37 @@ final class BchHistory implements Source {
         Window w=new Window(after,previous,frames);
         w.verify(after);
         return w;
+    }
+
+    /** The Electrum script hash of a P2PKH CashAddr: SHA-256 of the output script, reversed. */
+    static String scriptHash(String address) throws Exception {
+        byte[] decoded=Bech32Address.fromWords(Bech32Address.decode("bitcoincash:"+address).words);
+        byte[] script=HexFormat.of().parseHex("76a914"+HexFormat.of().formatHex(Arrays.copyOfRange(decoded,1,21))+"88ac");
+        byte[] h=java.security.MessageDigest.getInstance("SHA-256").digest(script);
+        for (int i=0,j=h.length-1;i<j;i++,j--) { byte t=h[i]; h[i]=h[j]; h[j]=t; }
+        return HexFormat.of().formatHex(h);
+    }
+
+    // Confirmed history entries in the scanned blocks. Unconfirmed entries (height 0 or -1) are skipped.
+    private Set<String> electrumIds(BchProviders p,String address,Map<String,Header> blocks) throws Exception {
+        var history=p.get(ELECTRUM,"history/"+scriptHash(address)).getAsJsonArray("history");
+        Set<String> ids=new HashSet<>();
+        Set<Long> heights=new HashSet<>();
+        for (Header b:blocks.values()) heights.add(b.head.height());
+        for (JsonElement item:history) {
+            var row=item.getAsJsonObject();
+            String id=row.get("tx_hash").getAsString();
+            long height=number(row,"height");
+            require(hex(id),"Invalid Electrum history");
+            if (height<=0) continue;
+            Header b=blocks.get(id);
+            if (b==null) {
+                require(!heights.contains(height),"BCH transaction absent from claimed block");
+                continue;
+            }
+            require(b.head.height()==height && ids.add(id),"BCH transaction on different branch");
+        }
+        return ids;
     }
 
     private Set<String> chairIds(BchProviders p,String address,Set<String> inRange) throws Exception {

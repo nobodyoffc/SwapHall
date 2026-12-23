@@ -30,7 +30,7 @@ final class BchProviders {
     Map<String,Integer> requestCounts() { return Map.copyOf(attempts); }
 
     private BchProviders(String first,Get get) {
-        require(first.equals(BOOK) || first.equals(NODE),"Unknown first BCH provider");
+        require(first.equals(BOOK) || first.equals(NODE) || first.equals(ELECTRUM),"Unknown first BCH provider");
         this.first=first;
         transport=get;
     }
@@ -50,13 +50,16 @@ final class BchProviders {
     }
     boolean book() { return first.equals(BOOK) && !BOOK.equals(unavailable); }
     boolean node() { return first.equals(NODE) && !NODE.equals(unavailable); }
+    boolean electrum() { return first.equals(ELECTRUM) && !ELECTRUM.equals(unavailable); }
+    private boolean primary() { return !first.equals(unavailable); }
     boolean actor() { return !ACTOR.equals(unavailable); }
     boolean chair() { return unavailable!=null; }
     static String name(String root) {
-        return root.equals(BOOK)?"BCHBlockExplorer":root.equals(NODE)?"BCHN node":root.equals(ACTOR)?"ActorForth":"Blockchair";
+        return root.equals(BOOK)?"BCHBlockExplorer":root.equals(NODE)?"BCHN node":root.equals(ELECTRUM)?"Electrum"
+                :root.equals(ACTOR)?"ActorForth":"Blockchair";
     }
     List<String> names() {
-        return List.of(book() || node()?name(first):"Blockchair",actor()?"ActorForth":"Blockchair");
+        return List.of(primary()?name(first):"Blockchair",actor()?"ActorForth":"Blockchair");
     }
 
     JsonObject get(String root,String path) throws Exception {
@@ -105,6 +108,11 @@ final class BchProviders {
                     "BCH node syncing");
             tips.add(new Head(number(info,"blocks"),info.get("bestblockhash").getAsString()));
         }
+        if (electrum()) {
+            var tip=get(ELECTRUM,"tip");
+            var raw=BlockProof.rawHeader(tip.get("hex").getAsString());
+            tips.add(new Head(number(tip,"height"),raw.hash()));
+        }
         if (actor()) {
             var node=get(ACTOR,"blockchain/getBlockchainInfo");
             require("main".equals(node.get("chain").getAsString()) && !node.get("initialblockdownload").getAsBoolean(),
@@ -114,7 +122,7 @@ final class BchProviders {
         if (chair()) {
             var info=data(get(CHAIR,"stats"));
             // Keep each tip in the same slot as names(), including a replacement in slot zero.
-            tips.add(book() || node()?1:0,new Head(number(info,"best_block_height"),info.get("best_block_hash").getAsString()));
+            tips.add(primary()?1:0,new Head(number(info,"best_block_height"),info.get("best_block_hash").getAsString()));
         }
         require(tips.size()==2,"Need two BCH tips");
         return List.copyOf(tips);

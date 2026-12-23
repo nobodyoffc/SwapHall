@@ -19,7 +19,7 @@ final class BchMonitor {
     BchMonitor(Trace trace,String firstRoot,Get first,Get second,Get third) {
         this.trace=trace;
         book=new Peer(BchProviders.name(firstRoot),firstRoot,first);
-        firstTip=firstRoot.equals(NODE)?BchNode.TIP:BOOK;
+        firstTip=firstRoot.equals(NODE)?BchNode.TIP:firstRoot.equals(ELECTRUM)?BchElectrum.TIP:BOOK;
         actor=new Peer("ActorForth",ACTOR,second);
         backup=new Peer("Blockchair",CHAIR,third);
     }
@@ -75,6 +75,10 @@ final class BchMonitor {
                 valid(best<=tip.height(),"INDEX_AHEAD_OF_NODE");
                 if (!synced) unavailable("INDEX_SYNCING");
                 if (best<tip.height()) unavailable("INDEX_BEHIND_NODE");
+            } else if (root.equals(ELECTRUM)) {
+                var raw=reply.getAsJsonPrimitive("hex");
+                valid(raw!=null && raw.isString() && raw.getAsString().matches("[0-9a-fA-F]{160}"),"INVALID_RAW_HEADER");
+                tip=new Head(height(reply,"height"),BlockProof.rawHeader(raw.getAsString()).hash());
             } else if (root.equals(ACTOR) || root.equals(NODE)) {
                 valid(matches(reply,"chain","main"),"WRONG_NETWORK");
                 tip=new Head(height(reply,"blocks"),hash(reply,"bestblockhash"));
@@ -94,6 +98,7 @@ final class BchMonitor {
             long begin=System.nanoTime();
             Http client=http instanceof Http h?h:null;
             BchNode node=http instanceof BchNode n?n:null;
+            BchElectrum electrum=http instanceof BchElectrum el?el:null;
             int before=client==null?0:client.attempts();
             String result="OK";
             try {
@@ -106,6 +111,7 @@ final class BchMonitor {
                 if (e instanceof Invalid invalid) result=invalid.getMessage();
                 else if (client!=null && client.failureCode!=null) result=client.failureCode;
                 else if (node!=null && node.failureCode!=null) result=node.failureCode;
+                else if (electrum!=null && electrum.failureCode!=null) result=electrum.failureCode;
                 else if (e instanceof BchProviders.Unavailable) result=issue==null?"UNAVAILABLE":issue;
                 else if (client!=null && client.attempts()==before) result="REQUEST_BUDGET";
                 else if (e instanceof java.io.IOException) result="TRANSPORT_ERROR";
@@ -128,7 +134,9 @@ final class BchMonitor {
     }
 
     private static String kind(String url) {
-        if (url.equals(CHAIR+"stats") || url.equals(BchNode.TIP)) return "TIP";
+        if (url.equals(CHAIR+"stats") || url.equals(BchNode.TIP) || url.equals(BchElectrum.TIP)) return "TIP";
+        if (url.startsWith(ELECTRUM+"header/")) return "HEADER";
+        if (url.startsWith(ELECTRUM+"history/")) return "ADDRESS";
         if (url.startsWith(NODE+"hash/")) return "HEADER";
         if (url.startsWith(NODE+"block/")) return "BLOCK";
         if (url.startsWith(BOOK+"block-index/") || url.startsWith(ACTOR+"blockchain/getBlockHeader/")
@@ -147,6 +155,12 @@ final class BchMonitor {
     // Obtain independent header evidence from the higher peer. Never use this for WATCH.
     private Head compact(BchProviders pair,Head high,String higher,long lower) throws Exception {
         phase="HEADER";
+        if (higher.equals(book.name) && book.root.equals(ELECTRUM)) {
+            trace.verification="ELECTRUM_RAW_HEADER";
+            var row=pair.get(ELECTRUM,"header/"+lower);
+            valid(height(row,"height")==lower,"WRONG_BLOCK_HEIGHT");
+            return new Head(lower,BlockProof.rawHeader(row.get("hex").getAsString()).hash());
+        }
         if (higher.equals(book.name) && book.root.equals(NODE)) {
             trace.verification="NODE_HEIGHT_HASH";
             var row=pair.get(NODE,"hash/"+lower);

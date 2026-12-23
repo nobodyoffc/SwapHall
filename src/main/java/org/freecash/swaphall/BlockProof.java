@@ -45,10 +45,36 @@ final class BlockProof {
     }
 
     static String header(String version,String parent,String root,long time,long bits,long nonce) {
+        return hash(headerBytes(version,parent,root,time,bits,nonce));
+    }
+    static byte[] headerBytes(String version,String parent,String root,long time,long bits,long nonce) {
         require(version.matches("[0-9a-fA-F]{8}") && time>0 && time<=0xffffffffL &&
                 bits>0 && bits<=0xffffffffL && nonce>=0 && nonce<=0xffffffffL,"Invalid header");
-        return hash(ByteBuffer.allocate(80).order(ByteOrder.LITTLE_ENDIAN)
+        return ByteBuffer.allocate(80).order(ByteOrder.LITTLE_ENDIAN)
                 .putInt(Integer.parseUnsignedInt(version,16)).put(little(parent)).put(little(root))
-                .putInt((int)time).putInt((int)bits).putInt((int)nonce).array());
+                .putInt((int)time).putInt((int)bits).putInt((int)nonce).array();
+    }
+
+    /** The fields of a raw 80-byte header, with its hash. */
+    record RawHeader(String hash,String parent,String root,long time) {}
+    static RawHeader rawHeader(String hex) {
+        require(hex!=null && hex.matches("[0-9a-fA-F]{160}"),"Invalid raw header");
+        byte[] b=HexFormat.of().parseHex(hex);
+        var f=HexFormat.of();
+        return new RawHeader(hash(b),f.formatHex(reverse(Arrays.copyOfRange(b,4,36))),
+                f.formatHex(reverse(Arrays.copyOfRange(b,36,68))),
+                ByteBuffer.wrap(b,68,4).order(ByteOrder.LITTLE_ENDIAN).getInt()&0xffffffffL);
+    }
+
+    /** The Merkle root reached from a transaction ID, its position and its branch, lowest level first. */
+    static String branch(String id,long pos,List<String> path) {
+        require(pos>=0 && path.size()<=32 && pos<(1L<<path.size()),"Invalid Merkle branch");
+        String at=id;
+        for (String sibling:path) {
+            boolean right=(pos&1)==1;
+            at=hash(ByteBuffer.allocate(64).put(little(right?sibling:at)).put(little(right?at:sibling)).array());
+            pos>>=1;
+        }
+        return at;
     }
 }

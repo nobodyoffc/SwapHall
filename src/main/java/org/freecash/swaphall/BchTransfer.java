@@ -25,6 +25,7 @@ record BchTransfer(List<Input> inputs,List<Output> outputs) {
         List<BchTransfer> observations=new ArrayList<>();
         if (p.book()) observations.add(read(p,BOOK,block,id,null,resolve));
         if (p.node()) observations.add(node(p,block,id,resolve));
+        if (p.electrum()) observations.add(electrum(p,block,id,resolve));
         if (p.actor()) observations.add(read(p,ACTOR,block,id,actorDetail,resolve));
         if (p.chair()) observations.add(read(p,CHAIR,block,id,null,resolve));
         require(observations.size()==2 && observations.get(0).equals(observations.get(1)),
@@ -51,6 +52,40 @@ record BchTransfer(List<Input> inputs,List<Output> outputs) {
         if (provider.equals(BOOK)) return new Output(number(row,"value"),row.get("hex").getAsString());
         return new Output(row.get("value").getAsBigDecimal().movePointRight(8).longValueExact(),
                 row.getAsJsonObject("scriptPubKey").get("hex").getAsString());
+    }
+
+    // Raw bytes checked against the ID, a Merkle branch to the block's header, raw parents for the coins.
+    private static BchTransfer electrum(BchProviders p,Head block,String id,boolean resolve) throws Exception {
+        var tx=raw(p,id);
+        var proof=p.get(ELECTRUM,"merkle/"+id+"/"+block.height());
+        List<String> path=new ArrayList<>();
+        for (JsonElement e:proof.getAsJsonArray("merkle")) path.add(e.getAsString());
+        var header=BlockProof.rawHeader(p.get(ELECTRUM,"header/"+block.height()).get("hex").getAsString());
+        require(number(proof,"block_height")==block.height() && header.hash().equals(block.hash())
+                && header.root().equals(BlockProof.branch(id,number(proof,"pos"),path)),
+                "BCH transaction not in the block");
+        List<Input> inputs=new ArrayList<>();
+        Set<String> seen=new HashSet<>();
+        long totalInput=0;
+        for (var in:tx.inputs()) {
+            require(seen.add(in.id()+":"+in.index()),"Invalid BCH prevout");
+            Output previous=null;
+            if (resolve) {
+                var parent=raw(p,in.id());
+                require(in.index()<parent.outputs().size(),"Missing BCH prevout");
+                previous=parent.outputs().get(in.index());
+                totalInput=Math.addExact(totalInput,previous.units);
+            }
+            inputs.add(new Input(in.id(),in.index(),previous));
+        }
+        var result=new BchTransfer(List.copyOf(inputs),tx.outputs());
+        if (resolve) require(totalInput>=result.total(),"Insufficient input value");
+        return result;
+    }
+    private static BchRawTx raw(BchProviders p,String id) throws Exception {
+        byte[] bytes=HexFormat.of().parseHex(p.get(ELECTRUM,"tx/"+id).get("hex").getAsString());
+        require(id.equals(BlockProof.hash(bytes)),"BCH transaction ID and bytes differ");
+        return BchRawTx.parse(bytes);
     }
 
     // From the node block already verified against its header: no further request.
