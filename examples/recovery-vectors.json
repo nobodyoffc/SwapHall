@@ -3,7 +3,7 @@
   "order": {
     "asset": "FCH",
     "amount": "5000",
-    "refundFee": "1000",
+    "refundFee": "260",
     "dealer": "D",
     "recoveryAtInclusion": "R",
     "recoveryAfterUpdate": "R2",
@@ -12,15 +12,15 @@
   "events": {
     "hold": {"signer":"D","to":"R","reference":"hold","amount":"5000"},
     "unexpectedCredit": {"signer":"outsider","to":"R","reference":"hold","amount":"5000"},
-    "direct": {"signer":"D","to":"C","reference":"refund","amount":"4000"},
-    "returned": {"signer":"R","to":"C","reference":"refund","amount":"4000"},
-    "secondReturn": {"signer":"R","to":"C","reference":"refund","amount":"4000"},
-    "confirming": {"signer":"R","to":"C","reference":"refund","amount":"4000","confirmed":false},
-    "laterKey": {"signer":"R2","to":"C","reference":"refund","amount":"4000"},
-    "wrongAmount": {"signer":"R","to":"C","reference":"refund","amount":"3000"},
-    "otherRecipient": {"signer":"R","to":"X","reference":"refund","amount":"4000"},
-    "spoof": {"signer":"outsider","to":"C","reference":"refund","amount":"4000"},
-    "wrongOrder": {"signer":"R","to":"C","reference":"refundUsingHoldTxId","amount":"4000"},
+    "direct": {"signer":"D","to":"C","reference":"refund","amount":"4740"},
+    "returned": {"signer":"R","to":"C","reference":"refund","amount":"4740"},
+    "secondReturn": {"signer":"R","to":"C","reference":"refund","amount":"4740"},
+    "confirming": {"signer":"R","to":"C","reference":"refund","amount":"4740","confirmed":false},
+    "laterKey": {"signer":"R2","to":"C","reference":"refund","amount":"4740"},
+    "wrongAmount": {"signer":"R","to":"C","reference":"refund","amount":"4000"},
+    "otherRecipient": {"signer":"R","to":"X","reference":"refund","amount":"4740"},
+    "spoof": {"signer":"outsider","to":"C","reference":"refund","amount":"4740"},
+    "wrongOrder": {"signer":"R","to":"C","reference":"refundUsingHoldTxId","amount":"4740"},
     "paid": {"signer":"D","to":"C","reference":"pay","asset":"BCH","amount":"1"}
   },
   "cases": [

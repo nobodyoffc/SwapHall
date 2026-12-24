@@ -53,10 +53,6 @@ public final class RegistrationCheck {
                 || !matchesFid(params.get("vaultPubkey"),d.fch().vault())
                 || !matchesFid(params.get("recoveryPubkey"),d.fch().recovery())
                 || !pairedAddresses(d)
-                || !(params.get("refundFee") instanceof Map<?,?> fees)
-                || fees.size() != 2
-                || !Long.toString(d.fch().refundFee()).equals(fees.get("FCH"))
-                || !Long.toString(d.bch().refundFee()).equals(fees.get("BCH"))
                 || !(params.get("limits") instanceof Map<?,?> limits) || limits.size() != 2
                 || !limitsMatch(limits.get("FCH"),d.fch()) || !limitsMatch(limits.get("BCH"),d.bch()))
             return Result.MISMATCH;
@@ -67,8 +63,8 @@ public final class RegistrationCheck {
     private static boolean limitsMatch(Object published, Side side) {
         return published instanceof Map<?,?> l && l.keySet().equals(ServiceHistory.LIMIT_FIELDS)
                 && Long.toString(side.confirmations()).equals(l.get("confirmations"))
-                && Long.toString(side.minInput()).equals(l.get("minInput"))
-                && Long.toString(side.payoutFee()).equals(l.get("payoutFee"))
+                && Long.toString(side.feeRate()).equals(l.get("feeRate"))
+                && Long.toString(side.minOutput()).equals(l.get("minOutput"))
                 && Long.toString(side.exposureBps()).equals(l.get("exposureBps"));
     }
 

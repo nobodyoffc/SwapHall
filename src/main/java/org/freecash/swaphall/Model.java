@@ -25,18 +25,28 @@ public final class Model {
     }
 
     public record Side(String dealer, String vault, String recovery, long openingDealer,
-                       long openingVault, long openingRecovery, int confirmations, long refundFee,
-                       long minInput, long payoutFee, int exposureBps) {
-        /** The smallest output relayed on FCH and BCH: a refund must leave at least this much. */
-        public static final long RELAY_MINIMUM = 546;
+                       long openingVault, long openingRecovery, int confirmations, long feeRate,
+                       long minOutput, int exposureBps) {
         public Side {
             require(label(dealer) && label(vault) && label(recovery), "Missing watch address");
             require(openingDealer >= 0 && openingVault >= 0 && openingRecovery >= 0
-                    && confirmations > 0 && refundFee >= 0, "Invalid side");
-            require(payoutFee >= 0 && minInput >= Math.addExact(refundFee, RELAY_MINIMUM)
-                    && exposureBps > 0 && exposureBps <= 10_000, "Invalid published limits");
+                    && confirmations > 0, "Invalid side");
+            require(feeRate > 0 && minOutput > 0 && exposureBps > 0 && exposureBps <= 10_000,
+                    "Invalid published limits");
+            fee(feeRate, 1, 2);
             Math.addExact(openingDealer, openingVault);
         }
+        /**
+         * A transaction's fee at the published rate: 10 bytes, 141 per compressed P2PKH Schnorr
+         * input, 34 per P2PKH output and 75 for the settlement reference.
+         */
+        static long fee(long feeRate, int inputs, int outputs) {
+            return Math.multiplyExact(feeRate, 10 + 141L * inputs + 34L * outputs + 75);
+        }
+        /** Charged on a refund: one input, the customer's output and the reference. */
+        public long refundFee() { return fee(feeRate, 1, 1); }
+        /** Charged on a payout: one input, the customer's output, change and the reference. */
+        public long payoutFee() { return fee(feeRate, 1, 2); }
         String address(Role role) {
             return switch (role) {
                 case DEALER -> dealer;

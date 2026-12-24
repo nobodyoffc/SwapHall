@@ -20,9 +20,9 @@ class RelayTest {
 
     static Config config(String sid) {
         Side fch = new Side("FJj1T7RBXhgd2n7j1RKgYSNKHitzJPs2m1", "FFacZuUKadWWwuUxTSemxnEnF3RzQn1Equ",
-                "FJXMAgh64Q2rn25vGP4LZXtkNGn8ronPZU", 1, 0, 0, 30, 1000, 5000, 294, 2000);
+                "FJXMAgh64Q2rn25vGP4LZXtkNGn8ronPZU", 1, 0, 0, 30,  1,  546, 2000);
         Side bch = new Side("qzxhy8h4ljh8gtwct9q2xfh5c56jz7vp9sdk6ymw36", "qp40x5rj2jz7cp3s0keqtnu7t0uk4txndgmmnqe7n4",
-                "qz9nm95s4kg2kuz88gug67h0a79wk5vu8ykvsnseyu", 1, 0, 0, 10, 500, 2500, 294, 2000);
+                "qz9nm95s4kg2kuz88gug67h0a79wk5vu8ykvsnseyu", 1, 0, 0, 10,  1,  546, 2000);
         Dealer d = new Dealer(sid, "FJYN3D7x4yiLF692WUAe7Vfo2nQpYDNrC7", HALL,
                 "d687326e3a63c4cf8d561ea72015a87e8f5ad848a250f199f8a35a0f8da98121", 20, 5, fch, bch);
         Head start = new Head(1, "00".repeat(32));

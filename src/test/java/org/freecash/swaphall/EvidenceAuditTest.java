@@ -25,11 +25,12 @@ class EvidenceAuditTest {
     static At at(Network n,long height,int pos,String label) {
         return new At(n,height,digest("block"+height),height*10,pos,digest(label));
     }
-    static Notice publication(String op,int pos,String fee) {
-        var limits=Map.of("confirmations","2","minInput","3000","payoutFee","294","exposureBps","2000");
+    static Notice publication(String op,int pos,String feeRate) {
+        var fch=Map.of("confirmations","2","feeRate",feeRate,"minOutput","546","exposureBps","2000");
+        var bch=Map.of("confirmations","2","feeRate","1","minOutput","546","exposureBps","2000");
         var params=Map.of("protocolDids",List.of(DID),"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
                 "pair",List.of("FCH","BCH"),"amm","x*y=k","swapFee","20","hallFee","5",
-                "refundFee",Map.of("FCH",fee,"BCH","500"),"limits",Map.of("FCH",limits,"BCH",limits));
+                "limits",Map.of("FCH",fch,"BCH",bch));
         JsonObject data=JSON.toJsonTree(Map.of("op",op,"stdName","lab","type","SWAP_DEALER@No1_NrC7",
                 "dealer",fid(DEALER),"dealerPubkey",DEALER,"services",List.of(HALL),"params",params)).getAsJsonObject();
         data.getAsJsonObject("params").addProperty("maxExecutionDelaySec","600");
@@ -38,14 +39,14 @@ class EvidenceAuditTest {
     }
     static final Notice MASTER=new Notice(at(FCH,99,1,"master"),DEALER,true,
             JSON.toJsonTree(Map.of("master",fid(OWNER),"promise","The master owns all my rights.")).getAsJsonObject());
-    static final Notice PUB=publication("publish",1,"1000"), UPDATE=publication("update",5,"1500");
+    static final Notice PUB=publication("publish",1,"1"), UPDATE=publication("update",5,"2");
     static final List<Notice> HISTORY=List.of(MASTER,PUB,UPDATE);
     static final Terms TERMS=select(POLICY,DEPOSIT,List.of(MASTER,PUB));
     static final Order ORDER=new Order(DEPOSIT,POLICY.id(),5000,PAYER,TERMS);
 
     @Test void inclusionPositionAndCrossChainTieDetermineRevision() {
-        assertEquals(1000,select(POLICY,at(FCH,104,4,"early"),HISTORY).fch().refundFee());
-        assertEquals(1500,select(POLICY,DEPOSIT,HISTORY).fch().refundFee());
+        assertEquals(260,select(POLICY,at(FCH,104,4,"early"),HISTORY).fch().refundFee());
+        assertEquals(520,select(POLICY,DEPOSIT,HISTORY).fch().refundFee());
         assertEquals(SID,select(POLICY,at(BCH,103,8,"early"),HISTORY).revision());
         assertEquals(digest("update"),select(POLICY,at(BCH,104,1,"tie"),HISTORY).revision());
         Notice rating=new Notice(at(FCH,105,2,"r"),PAYER,false,
@@ -60,7 +61,7 @@ class EvidenceAuditTest {
         assertEquals(PUB.data(),feip(wire).getAsJsonObject("data"));
         assertThrows(Missing.class,()->feip(wire+"00"));
         assertThrows(Conflict.class,()->parse("{\"FCH\":\"10\",\"FCH\":\"0\"}"));
-        assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,publication("publish",1,"01000"))));
+        assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,publication("publish",1,"01"))));
     }
 
     @Test void checksIdentityMasterAndHistoricalAuthorization() {
@@ -70,22 +71,22 @@ class EvidenceAuditTest {
         assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(falseMaster,PUB)));
         Notice outsider=new Notice(UPDATE.at(),PAYER,false,UPDATE.data());
         assertEquals(SID,select(POLICY,DEPOSIT,List.of(MASTER,PUB,outsider)).revision());
-        Notice wrongHall=publication("publish",1,"1000");
+        Notice wrongHall=publication("publish",1,"1");
         wrongHall.data().getAsJsonObject("params").addProperty("swapHallId",digest("other"));
         assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,wrongHall)));
-        Notice otherDid=publication("publish",1,"1000");
+        Notice otherDid=publication("publish",1,"1");
         otherDid.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(List.of(digest("other"))));
         assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,otherDid)));
         // Several supported versions may be listed; the pinned one must be among them.
-        Notice both=publication("publish",1,"1000");
+        Notice both=publication("publish",1,"1");
         both.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(List.of(digest("other"),DID)));
         assertEquals(SID,select(POLICY,DEPOSIT,List.of(MASTER,both)).revision());
         for (Object bad:List.of(DID,List.of(),List.of(DID,DID),List.of(DID.toUpperCase()))) {
-            Notice wrong=publication("publish",1,"1000");
+            Notice wrong=publication("publish",1,"1");
             wrong.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(bad));
             assertThrows(RuntimeException.class,()->select(POLICY,DEPOSIT,List.of(MASTER,wrong)));
         }
-        Notice old=publication("publish",1,"1000");
+        Notice old=publication("publish",1,"1");
         old.data().getAsJsonObject("params").remove("protocolDids");
         old.data().getAsJsonObject("params").addProperty("swapDealerDid",DID);
         assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,old)));
@@ -107,15 +108,15 @@ class EvidenceAuditTest {
         return new Candidate(at(n,h,2,action+h+from),depth,tx);
     }
     static final Candidate PAY=candidate("pay",BCH,DEALER,PAYER,55,110,3);
-    static final Candidate DIRECT=candidate("refund",FCH,DEALER,PAYER,4000,110,3);
+    static final Candidate DIRECT=candidate("refund",FCH,DEALER,PAYER,4740,110,3);
     static final Candidate HOLD=candidate("hold",FCH,DEALER,RECOVERY,5000,107,6);
-    static final Candidate RETURN=candidate("refund",FCH,RECOVERY,PAYER,4000,110,3);
+    static final Candidate RETURN=candidate("refund",FCH,RECOVERY,PAYER,4740,110,3);
     static String status(Candidate... cs) { return evaluate(ORDER,4,List.of(cs)).status(); }
 
-    @Test void dustCutoffIsTheRefundFeePlusTheRelayMinimum() {
-        // FCH refund fee 1000: 1,545 would refund 545, below the 546 relay minimum.
-        assertEquals("BELOW_REFUND_CUTOFF",evaluate(new Order(DEPOSIT,POLICY.id(),1545,PAYER,TERMS),4,List.of()).status());
-        assertEquals("NO_SETTLEMENT_IN_RANGE",evaluate(new Order(DEPOSIT,POLICY.id(),1546,PAYER,TERMS),4,List.of()).status());
+    @Test void dustCutoffIsTheRefundFeePlusTheMinimumOutput() {
+        // FCH refund fee 260 at 1 unit per byte: 805 would refund 545, below the 546 minimum output.
+        assertEquals("BELOW_REFUND_CUTOFF",evaluate(new Order(DEPOSIT,POLICY.id(),805,PAYER,TERMS),4,List.of()).status());
+        assertEquals("NO_SETTLEMENT_IN_RANGE",evaluate(new Order(DEPOSIT,POLICY.id(),806,PAYER,TERMS),4,List.of()).status());
     }
 
     @Test void recognizesConfirmedAndPendingTransfersWithoutClaimingPricingCorrectness() {
@@ -125,7 +126,7 @@ class EvidenceAuditTest {
         assertEquals("REFUND_CONFIRMING",status(new Candidate(DIRECT.at(),1,DIRECT.spend())));
         assertEquals("DEPOSIT_CONFIRMING",evaluate(ORDER,1,List.of()).status());
         assertEquals("NO_SETTLEMENT_IN_RANGE",status());
-        assertEquals("NO_SETTLEMENT_IN_RANGE",status(candidate("refund",FCH,VAULT,PAYER,4000,107,6)));
+        assertEquals("NO_SETTLEMENT_IN_RANGE",status(candidate("refund",FCH,VAULT,PAYER,4740,107,6)));
     }
     @Test void requiresOrderedCustodyLinksAndOnlyOneRefund() {
         assertEquals("IN_RECOVERY",status(HOLD));
@@ -135,42 +136,45 @@ class EvidenceAuditTest {
         assertEquals(HOLD.at().id(),result.hold().txid());
         assertEquals(RETURN.at().id(),result.transfer().txid());
         assertThrows(Missing.class,()->status(RETURN));
-        assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,PAYER,4000,106,7)));
+        assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,PAYER,4740,106,7)));
         assertThrows(Conflict.class,()->status(DIRECT,HOLD));
         assertThrows(Conflict.class,()->status(PAY,RETURN,HOLD));
         assertThrows(Conflict.class,()->status(PAY,DIRECT));
-        assertThrows(Conflict.class,()->status(HOLD,RETURN,candidate("refund",FCH,RECOVERY,PAYER,4000,111,2)));
+        assertThrows(Conflict.class,()->status(HOLD,RETURN,candidate("refund",FCH,RECOVERY,PAYER,4740,111,2)));
     }
     @Test void wrongRecipientAmountAssetAndExtraOutputsAreDisputes() {
         assertThrows(Conflict.class,()->status(candidate("pay",BCH,DEALER,VAULT,55,110,3)));
         assertThrows(Conflict.class,()->status(candidate("pay",FCH,DEALER,PAYER,55,110,3)));
         assertThrows(Conflict.class,()->status(candidate("refund",FCH,DEALER,PAYER,3500,110,3)));
-        assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,VAULT,4000,110,3)));
+        assertThrows(Conflict.class,()->status(HOLD,candidate("refund",FCH,RECOVERY,VAULT,4740,110,3)));
         List<Output> extra=new ArrayList<>(PAY.spend().outputs());
         extra.add(new Output(1,script(VAULT)));
         assertThrows(Conflict.class,()->status(new Candidate(PAY.at(),3,new Spend(List.of(DEALER),extra,294))));
     }
-    @Test void publishedLimitsCarryTheFixedPayoutFeeAndExposureShare() {
+    @Test void publishedLimitsGiveOneInputFeesAndExposureShare() {
         var good=TERMS.fch();
         assertEquals(294,good.payoutFee());
+        assertEquals(260,good.refundFee());
+        assertTrue(good.dust(805));
+        assertFalse(good.dust(806));
         assertEquals(2000,good.exposureBps());
         assertEquals(18000,good.exposureLimit(90000));
-        String[][] bad={{"exposureBps","0"},{"exposureBps","10001"},{"minInput","1045"},{"payoutFee","-1"}};
+        String[][] bad={{"exposureBps","0"},{"exposureBps","10001"},{"feeRate","0"},{"minOutput","0"},{"feeRate","-1"}};
         for (String[] b:bad) {
             JsonObject data=PUB.data().deepCopy();
             data.getAsJsonObject("params").getAsJsonObject("limits").getAsJsonObject("BCH").addProperty(b[0],b[1]);
             var n=new Notice(PUB.at(),PUB.author(),false,data);
             assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,n)),b[0]+"="+b[1]);
         }
-        // Exactly these four fields: a removed maximum input or fee cap is not accepted back.
-        for (String extra:new String[]{"maxInput","maxNetworkFee"}) {
+        // Exactly these four fields: a removed minimum input, fixed fee or cap is not accepted back.
+        for (String extra:new String[]{"maxInput","maxNetworkFee","minInput","payoutFee","refundFee"}) {
             JsonObject data=PUB.data().deepCopy();
             data.getAsJsonObject("params").getAsJsonObject("limits").getAsJsonObject("FCH").addProperty(extra,"1");
             var n=new Notice(PUB.at(),PUB.author(),false,data);
             assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,n)),extra);
         }
         JsonObject data=PUB.data().deepCopy();
-        data.getAsJsonObject("params").getAsJsonObject("limits").getAsJsonObject("FCH").remove("payoutFee");
+        data.getAsJsonObject("params").getAsJsonObject("limits").getAsJsonObject("FCH").remove("minOutput");
         var missing=new Notice(PUB.at(),PUB.author(),false,data);
         assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,missing)));
     }

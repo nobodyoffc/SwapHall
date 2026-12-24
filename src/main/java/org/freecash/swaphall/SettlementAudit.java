@@ -81,13 +81,12 @@ final class SettlementAudit {
             check(received>0,"Missing customer or custody output");
             if (payout) {
                 need(at.time()>=order.at.time(),"Payout clock precedes deposit. Reconcile chain clocks");
-                check(order.amount>=side.minInput(),"Payment below the minimum input");
-                // The customer's charge is the published payoutFee; the dealer's own network fee
+                // The customer's charge is a one-input payout's fee; the dealer's own network fee
                 // is not part of the customer's amount, so the hall does not bound it.
             } else if (custody) {
                 check(!side.dust(order.amount) && received==order.amount,"Unexpected Recovery amount");
             } else {
-                check(received==order.amount-side.refundFee(),"Refund does not match original fixed fee");
+                check(received==order.amount-side.refundFee(),"Refund does not match the original refund fee");
             }
             Transfer link=new Transfer(action,at.network(),at.id(),received,tx.fee(),c.depth);
             if (custody) {

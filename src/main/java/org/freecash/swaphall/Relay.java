@@ -76,7 +76,8 @@ final class Relay {
                 require(out.script().equals(reference) && out.amount()==0,"Not this order's settlement reference");
                 data++;
             } else {
-                require(out.script().matches("76a914[0-9a-f]{40}88ac") && out.amount()>=Side.RELAY_MINIMUM,
+                require(out.script().matches("76a914[0-9a-f]{40}88ac")
+                        && out.amount()>=(r.network()==Network.FCH ? dealer.fch() : dealer.bch()).minOutput(),
                         "Unsupported or dust output");
                 if (!out.script().equals(dealerScript)) payees.add(out);
             }

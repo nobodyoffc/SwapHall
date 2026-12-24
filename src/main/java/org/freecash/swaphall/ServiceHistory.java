@@ -12,12 +12,18 @@ import static org.freecash.swaphall.SignedSpend.*;
 /** A deliberately narrow, pinned FCH/BCH service profile for the observation lab. */
 final class ServiceHistory {
     /**
-     * Published per asset. A payout charges the customer the fixed payoutFee; the dealer pays the
-     * actual network fee. Outstanding deliveries are capped at exposureBps of the confirmed reserve.
+     * Published per asset: feeRate in base units per byte and the chain's minimum output. The
+     * customer pays the fee of a one-input transaction to them, reference included; the dealer
+     * pays for any further inputs. Outstanding deliveries are capped at exposureBps of the
+     * confirmed reserve.
      */
-    record Side(int confirmations,long refundFee,long minInput,long payoutFee,int exposureBps) {
-        /** A payment whose refund would fall below the relay minimum is dust the dealer keeps. */
-        boolean dust(long amount) { return amount-refundFee<RELAY_MINIMUM; }
+    record Side(int confirmations,long feeRate,long minOutput,int exposureBps) {
+        /** Charged on a refund: one input, the customer's output and the reference (260 bytes). */
+        long refundFee() { return Model.Side.fee(feeRate,1,1); }
+        /** Charged on a payout: one input, the customer's output, change and the reference (294 bytes). */
+        long payoutFee() { return Model.Side.fee(feeRate,1,2); }
+        /** A payment whose refund would fall below the minimum output is dust the dealer keeps. */
+        boolean dust(long amount) { return amount-refundFee()<minOutput; }
         /** floor(confirmed reserve * exposureBps / 10000). */
         long exposureLimit(long reserve) {
             check(reserve>=0,"Negative reserve");
@@ -25,8 +31,6 @@ final class ServiceHistory {
                     .divide(java.math.BigInteger.valueOf(10_000)).longValueExact();
         }
     }
-    /** Smallest relayable P2PKH output on FCH and BCH, in base units. */
-    static final long RELAY_MINIMUM=546;
     record Terms(String revision,String dealer,String vault,String recovery,int swapBps,int hallBps,
                  long maxExecutionDelaySec,Side fch,Side bch) {
         Side side(Network n) { return n==Network.FCH ? fch : bch; }
@@ -155,11 +159,9 @@ final class ServiceHistory {
         int swap=Math.toIntExact(units(p,"swapFee")),hall=Math.toIntExact(units(p,"hallFee"));
         long delay=units(p,"maxExecutionDelaySec");
         check((long)swap+hall<10000 && delay>0,"Invalid published fees or execution delay");
-        JsonObject fees=p.getAsJsonObject("refundFee"),limits=p.getAsJsonObject("limits");
-        need(fees!=null && limits!=null && fees.keySet().equals(Set.of("FCH","BCH"))
-                && limits.keySet().equals(fees.keySet()),"Incomplete fee schedule");
-        return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,
-                side(fees,limits,"FCH"),side(fees,limits,"BCH"));
+        JsonObject limits=p.getAsJsonObject("limits");
+        need(limits!=null && limits.keySet().equals(Set.of("FCH","BCH")),"Incomplete asset terms");
+        return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,side(limits,"FCH"),side(limits,"BCH"));
     }
     /** The published {@code protocolDids}: a non-empty array of distinct 64-hex document DIDs. */
     static List<String> protocolDids(JsonObject p) {
@@ -174,16 +176,16 @@ final class ServiceHistory {
         need(!dids.isEmpty(),"No protocol DID");
         return List.copyOf(dids);
     }
-    static final Set<String> LIMIT_FIELDS=Set.of("confirmations","minInput","payoutFee","exposureBps");
-    static Side side(JsonObject fees,JsonObject limits,String code) {
+    static final Set<String> LIMIT_FIELDS=Set.of("confirmations","feeRate","minOutput","exposureBps");
+    static Side side(JsonObject limits,String code) {
         JsonObject l=limits.getAsJsonObject(code);
         need(l!=null && l.keySet().equals(LIMIT_FIELDS),"Missing or extra asset limits");
         long bps=units(l,"exposureBps");
         check(bps>0 && bps<=10_000,"Invalid exposure share");
-        Side s=new Side(Math.toIntExact(units(l,"confirmations")),units(fees,code),units(l,"minInput"),
-                units(l,"payoutFee"),(int)bps);
-        // Every swappable payment must stay refundable if its execution fails.
-        check(s.confirmations>0 && s.refundFee>=0 && !s.dust(s.minInput),"Invalid asset limits");
+        Side s=new Side(Math.toIntExact(units(l,"confirmations")),units(l,"feeRate"),units(l,"minOutput"),(int)bps);
+        check(s.confirmations>0 && s.feeRate>0 && s.minOutput>0,"Invalid asset limits");
+        // Both charges must stay within a long.
+        s.payoutFee();
         return s;
     }
     private static String text(JsonObject o,String field) {
