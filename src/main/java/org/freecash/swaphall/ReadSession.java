@@ -51,6 +51,15 @@ final class ReadSession implements AutoCloseable {
         if (!pin.sid().equals(sid) || !pin.peer().equals(peer)) throw new IOException("FAPI server identity changed");
     }
 
+    /** A pinned server for the registration review: one service and one identity read per dealer, unmetered. */
+    FapiClient registry(String url) throws IOException {
+        Pin pin = pin(url);
+        FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
+        if (connected == null) throw new IOException("FUDP handshake failed");
+        requireIdentity(pin,connected.getServiceSid(),connected.getServicePeerId());
+        return connected;
+    }
+
     Metered connect(String url,int limit) throws IOException {
         // Paid queries: at most 40 per connection; the monitor's catch-up uses up to 35.
         if (limit<1 || limit>40) throw new IllegalArgumentException("Invalid query budget");

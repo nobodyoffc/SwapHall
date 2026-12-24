@@ -37,6 +37,23 @@ public final class SwapHall {
             EvidenceAudit.run(args);
             return;
         }
+        if (args.length==3 && "--registration".equals(args[0])) {
+            // Read-only: each watched dealer's current FEIP5 service and FEIP6 master on both pinned servers.
+            Config config=JSON.fromJson(Files.readString(Path.of(args[1]).resolve("hall.json")),Config.class);
+            boolean match=true;
+            try (ReadSession session=new ReadSession()) {
+                for (String host:new java.util.TreeSet<>(ReadSession.FAPI.keySet())) {
+                    String url="fudp://"+host+":8500";
+                    for (var r:RegistrationCheck.review(config,args[2],()->{
+                        try { return session.registry(url); } catch (java.io.IOException e) { return null; } })) {
+                        System.out.println(host+" "+r.sid()+" "+r.result());
+                        match&=r.result()==RegistrationCheck.Result.CURRENT_FIELDS_MATCH;
+                    }
+                }
+            }
+            if (!match) System.exit(1);
+            return;
+        }
         if (args.length == 1 && "--live-check".equals(args[0])) {
             java.util.Map<String,Object> results = new java.util.LinkedHashMap<>();
             results.put("tradingEnabled",false);

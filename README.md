@@ -168,3 +168,5 @@ var status = scanner.scan();
 3. Add authenticated HTTPS sessions, replay protection, durable signed relay and reconciliation, followed by MySwap and MyCoins integration. Verify Recovery refunds and fee settlement before advertising availability. Keep signing on the dealer device.
 
 The service is an independent project. It adds no SwapHall module to FC-JDK and no history upload endpoint to the dealer.
+
+`java -jar swaphall.jar --registration CONFIG_DIR DEALER_DID` reads each watched dealer's current FEIP5 service and its key's FEIP6 master from both pinned FAPI servers and compares them with `hall.json` and the pinned SwapDealer document DID (`CURRENT_FIELDS_MATCH`, `MISMATCH`, `INACTIVE` or `MISSING` per server). It is read-only and exits non-zero unless every result matches; a match does not enable trading.
