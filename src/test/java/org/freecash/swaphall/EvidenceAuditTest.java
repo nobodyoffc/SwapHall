@@ -27,7 +27,7 @@ class EvidenceAuditTest {
     }
     static Notice publication(String op,int pos,String fee) {
         var limits=Map.of("confirmations","2","minInput","3000","payoutFee","294","exposureBps","2000");
-        var params=Map.of("swapDealerDid",DID,"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
+        var params=Map.of("protocolDids",List.of(DID),"swapHallId",HALL,"vaultPubkey",VAULT,"recoveryPubkey",RECOVERY,
                 "pair",List.of("FCH","BCH"),"amm","x*y=k","swapFee","20","hallFee","5",
                 "refundFee",Map.of("FCH",fee,"BCH","500"),"limits",Map.of("FCH",limits,"BCH",limits));
         JsonObject data=JSON.toJsonTree(Map.of("op",op,"stdName","lab","type","SWAP_DEALER@No1_NrC7",
@@ -70,11 +70,25 @@ class EvidenceAuditTest {
         assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(falseMaster,PUB)));
         Notice outsider=new Notice(UPDATE.at(),PAYER,false,UPDATE.data());
         assertEquals(SID,select(POLICY,DEPOSIT,List.of(MASTER,PUB,outsider)).revision());
-        for (String field:List.of("swapDealerDid","swapHallId")) {
+        Notice wrongHall=publication("publish",1,"1000");
+        wrongHall.data().getAsJsonObject("params").addProperty("swapHallId",digest("other"));
+        assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,wrongHall)));
+        Notice otherDid=publication("publish",1,"1000");
+        otherDid.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(List.of(digest("other"))));
+        assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,otherDid)));
+        // Several supported versions may be listed; the pinned one must be among them.
+        Notice both=publication("publish",1,"1000");
+        both.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(List.of(digest("other"),DID)));
+        assertEquals(SID,select(POLICY,DEPOSIT,List.of(MASTER,both)).revision());
+        for (Object bad:List.of(DID,List.of(),List.of(DID,DID),List.of(DID.toUpperCase()))) {
             Notice wrong=publication("publish",1,"1000");
-            wrong.data().getAsJsonObject("params").addProperty(field,digest("other"));
-            assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,wrong)));
+            wrong.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(bad));
+            assertThrows(RuntimeException.class,()->select(POLICY,DEPOSIT,List.of(MASTER,wrong)));
         }
+        Notice old=publication("publish",1,"1000");
+        old.data().getAsJsonObject("params").remove("protocolDids");
+        old.data().getAsJsonObject("params").addProperty("swapDealerDid",DID);
+        assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,old)));
     }
     @Test void stoppingRecoveringAndClosingAreSeparateFromFeeUpdates() {
         Notice stop=operation("stop",101), recover=operation("recover",102);

@@ -48,7 +48,7 @@ public final class RegistrationCheck {
                 || service.getServices() == null || !service.getServices().contains(d.swapHallId())
                 || !(service.getParams() instanceof Map<?,?> params)
                 || !d.swapHallId().equals(params.get("swapHallId"))
-                || !hex(expectedDid) || !expectedDid.equals(params.get("swapDealerDid"))
+                || !hex(expectedDid) || !(params.get("protocolDids") instanceof List<?> dids) || !dids.contains(expectedDid)
                 || !matchesFid(service.getDealerPubkey(),d.fch().dealer())
                 || !matchesFid(params.get("vaultPubkey"),d.fch().vault())
                 || !matchesFid(params.get("recoveryPubkey"),d.fch().recovery())

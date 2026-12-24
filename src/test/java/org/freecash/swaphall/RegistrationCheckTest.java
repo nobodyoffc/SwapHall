@@ -26,7 +26,7 @@ class RegistrationCheckTest {
         s.setOwner(d.owner()); s.setDealer(side.dealer()); s.setDealerPubkey(dealer);
         s.setId(d.sid()); s.setActive(true); s.setClosed(false);
         s.setType("SWAP_DEALER@No1_NrC7"); s.setServices(List.of(d.swapHallId()));
-        Map<String,Object> params = new HashMap<>(Map.of("swapHallId",d.swapHallId(),"swapDealerDid",did,
+        Map<String,Object> params = new HashMap<>(Map.of("swapHallId",d.swapHallId(),"protocolDids",List.of(did),
                 "vaultPubkey",vault,"recoveryPubkey",recovery,"refundFee",Map.of("FCH","1000","BCH","500"),
                 "limits",Map.of("FCH",limits("30","5000"),"BCH",limits("10","2500"))));
         s.setParams(params);

@@ -143,7 +143,7 @@ final class ServiceHistory {
                 "Unsupported service");
         JsonObject p=data.getAsJsonObject("params");
         need(p!=null && hex(policy.swapDealerDid()) && hex(policy.swapHallId()),"Missing local protocol pins");
-        check(policy.swapDealerDid().equals(text(p,"swapDealerDid"))
+        check(protocolDids(p).contains(policy.swapDealerDid())
                 && policy.swapHallId().equals(text(p,"swapHallId"))
                 && data.getAsJsonArray("services").contains(new JsonPrimitive(policy.swapHallId())),
                 "Protocol DID or hall mismatch");
@@ -160,6 +160,19 @@ final class ServiceHistory {
                 && limits.keySet().equals(fees.keySet()),"Incomplete fee schedule");
         return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,
                 side(fees,limits,"FCH"),side(fees,limits,"BCH"));
+    }
+    /** The published {@code protocolDids}: a non-empty array of distinct 64-hex document DIDs. */
+    static List<String> protocolDids(JsonObject p) {
+        need(p.has("protocolDids") && p.get("protocolDids").isJsonArray(),"Missing or unsupported field protocolDids");
+        List<String> dids=new ArrayList<>();
+        for (var e:p.getAsJsonArray("protocolDids")) {
+            need(e.isJsonPrimitive() && e.getAsJsonPrimitive().isString(),"Unsupported protocol DID");
+            String did=e.getAsString();
+            check(did.matches("[0-9a-f]{64}") && !dids.contains(did),"Invalid or repeated protocol DID");
+            dids.add(did);
+        }
+        need(!dids.isEmpty(),"No protocol DID");
+        return List.copyOf(dids);
     }
     static final Set<String> LIMIT_FIELDS=Set.of("confirmations","minInput","payoutFee","exposureBps");
     static Side side(JsonObject fees,JsonObject limits,String code) {
