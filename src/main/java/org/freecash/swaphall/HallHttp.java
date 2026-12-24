@@ -49,6 +49,16 @@ public final class HallHttp implements AutoCloseable {
         server.createContext("/",this::handle);
         server.setExecutor(workers);
     }
+    private Relay.Broadcaster relay;
+    private java.nio.file.Path relayLog;
+
+    /** Accept dealer settlements on POST /dealer/deliveries and relay those that settle a known order. */
+    void enableRelay(Relay.Broadcaster broadcaster, java.nio.file.Path log) {
+        require(!tokens.isEmpty(),"The relay needs a dealer token");
+        relay=broadcaster;
+        relayLog=log;
+    }
+
     public int port() { return server.getAddress().getPort(); }
     public void start() { server.start(); }
 
@@ -93,6 +103,7 @@ public final class HallHttp implements AutoCloseable {
         String path = req.getRequestURI().getRawPath();
         String method = req.getRequestMethod();
         if (monitor!=null) {
+            if (relay!=null && "/dealer/deliveries".equals(path)) return deliver(req,method);
             if (!"GET".equals(method)) return error(405,"Read-only monitoring");
             if ("/monitor".equals(path)) {
                 var body=JSON.toJsonTree(monitor.get()).getAsJsonObject();
@@ -159,6 +170,31 @@ public final class HallHttp implements AutoCloseable {
             }
         }
         return error(404,"Unknown operation");
+    }
+
+    private Response deliver(HttpExchange req,String method) throws IOException, SQLException {
+        if (!"POST".equals(method)) return error(405,"POST required");
+        String sid=authenticate(req);
+        if (sid==null) return error(401,"Dealer authorization required");
+        byte[] body=req.getRequestBody().readNBytes(210_001);
+        if (body.length>210_000) return error(413,"Delivery too large");
+        JsonElement message=JsonParser.parseString(new String(body,UTF_8));
+        require(message.isJsonObject(),"Expected JSON");
+        Relay.Request r=Relay.parse(message.getAsJsonObject());
+        Event order;
+        synchronized (ledger) {
+            if (!monitor.get().serving()) return error(503,"Waiting for both monitored chains");
+            order=ledger.order(sid,r.order());
+        }
+        if (order==null) return error(404,"Unknown order");
+        try {
+            var record=Relay.relay(ledger.config(),order,r,relay,relayLog);
+            return new Response(Boolean.TRUE.equals(record.get("relayed"))?200:502,record);
+        } catch (IllegalArgumentException e) {
+            return error(422,e.getMessage());
+        } catch (Exception e) {
+            return error(500,"Relay failed");
+        }
     }
 
     // A browser page that rebinds its own domain to 127.0.0.1 still sends that domain as Host.

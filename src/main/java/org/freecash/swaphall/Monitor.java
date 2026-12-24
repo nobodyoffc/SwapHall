@@ -229,13 +229,13 @@ final class Monitor implements AutoCloseable {
                     var status=monitor.poll(monitor::live);
                     System.out.println(JSON.toJson(status));
                     success=Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP").contains(status.state());
-                } else monitor.loop(tokens);
+                } else monitor.loop(tokens,data);
             }
         }
         if (!success) System.exit(1);
     }
 
-    private void loop(Map<String,String> tokens) throws Exception {
+    private void loop(Map<String,String> tokens,Path data) throws Exception {
         CountDownLatch shutdown=new CountDownLatch(1), done=new CountDownLatch(1);
         Thread hook=new Thread(()->{
             stopping=true;
@@ -244,6 +244,8 @@ final class Monitor implements AutoCloseable {
         });
         try (var http=new HallHttp(ledger,settings.port(),tokens,Clock.systemUTC(),this::health)) {
             Runtime.getRuntime().addShutdownHook(hook);
+            if ("on".equals(System.getenv("SWAPHALL_RELAY")))
+                http.enableRelay(Monitor::broadcast,data.resolve("relays.jsonl"));
             http.start();
             System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
             while (!stopping) {
@@ -257,6 +259,25 @@ final class Monitor implements AutoCloseable {
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
         }
+    }
+    /** FCH through either pinned FAPI server, BCH through the configured Electrum servers. */
+    static String broadcast(Network network, String raw) throws Exception {
+        if (network==Network.BCH) {
+            try (BchElectrum electrum=BchElectrum.fromEnvironment(4)) {
+                require(electrum!=null,"No Electrum servers configured");
+                return electrum.broadcast(raw);
+            }
+        }
+        Exception last=null;
+        try (ReadSession session=new ReadSession()) {
+            for (String host:new TreeSet<>(ReadSession.FAPI.keySet())) {
+                try {
+                    String id=session.registry("fudp://"+host+":8500").broadcastTx(raw);
+                    if (id!=null && id.matches("[0-9a-f]{64}")) return id;
+                } catch (Exception e) { last=e; }
+            }
+        }
+        throw last!=null?last:new java.io.IOException("No FAPI server accepted the transaction");
     }
     @Override public void close() { pool.shutdownNow(); }
 }

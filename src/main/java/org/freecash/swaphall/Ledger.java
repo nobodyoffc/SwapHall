@@ -278,6 +278,17 @@ public final class Ledger implements AutoCloseable {
         return new Page(status,entries,cutoffs,after,more);
     }
 
+    /** The observed order with this ID for a dealer, or null. */
+    public synchronized Event order(String sid, String id) throws SQLException {
+        long after=0;
+        while (true) {
+            Page page=page(sid,after,100,true);
+            for (Entry e:page.entries()) if (e.event().id().equals(id)) return e.event();
+            if (!page.hasMore()) return null;
+            after=page.nextAfter();
+        }
+    }
+
     private long units(Network n, String address) throws SQLException {
         return Long.parseLong(one("SELECT units FROM balances WHERE net=? AND address=?",n,address));
     }

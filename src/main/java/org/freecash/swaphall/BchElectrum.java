@@ -136,6 +136,14 @@ final class BchElectrum implements Get, AutoCloseable {
         throw new BchProviders.Unavailable(failureCode);
     }
 
+    /** Relays one signed transaction; the server's reply must be its ID. */
+    String broadcast(String raw) throws IOException {
+        connect();
+        var reply=call("blockchain.transaction.broadcast",new JsonPrimitive(raw));
+        require(reply.isJsonPrimitive() && reply.getAsJsonPrimitive().isString(),"Unexpected broadcast reply");
+        return reply.getAsString();
+    }
+
     private JsonElement call(String method,JsonElement... params) throws IOException {
         require(requests<limit,"Electrum request budget reached");
         requests++;
