@@ -235,6 +235,30 @@ final class Monitor implements AutoCloseable {
         if (!success) System.exit(1);
     }
 
+    /**
+     * Dealer deliveries over FUDP, when SWAPHALL_FUDP_PORT and SWAPHALL_HALL_KEY_FILE are set and
+     * the relay is on. The key file holds the hall key as 64 hex digits, readable by its owner only.
+     * The hall key holds no funds: it only identifies the hall to its dealers.
+     */
+    private FudpDelivery fudpDelivery(HallHttp http,Path data) throws Exception {
+        String port=System.getenv("SWAPHALL_FUDP_PORT"), file=System.getenv("SWAPHALL_HALL_KEY_FILE");
+        if (port==null && file==null) return null;
+        require(port!=null && file!=null && "on".equals(System.getenv("SWAPHALL_RELAY")),
+                "FUDP delivery needs SWAPHALL_FUDP_PORT, SWAPHALL_HALL_KEY_FILE and SWAPHALL_RELAY=on");
+        Path keyFile=Path.of(file);
+        var perms=Files.getPosixFilePermissions(keyFile);
+        require(perms.stream().noneMatch(x->x.name().startsWith("GROUP")||x.name().startsWith("OTHERS")),
+                "The hall key file must be readable by its owner only");
+        String hex=Files.readString(keyFile).trim();
+        require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
+        // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
+        var fudp=new FudpDelivery(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
+                data.resolve("fudp"),http::deliverFrom);
+        fudp.start();
+        System.out.println("FUDP deliveries for "+fudp.fid()+" on UDP port "+port);
+        return fudp;
+    }
+
     private void loop(Map<String,String> tokens,Path data) throws Exception {
         CountDownLatch shutdown=new CountDownLatch(1), done=new CountDownLatch(1);
         Thread hook=new Thread(()->{
@@ -246,6 +270,7 @@ final class Monitor implements AutoCloseable {
             Runtime.getRuntime().addShutdownHook(hook);
             if ("on".equals(System.getenv("SWAPHALL_RELAY")))
                 http.enableRelay(Monitor::broadcast,data.resolve("relays.jsonl"));
+            FudpDelivery fudp=fudpDelivery(http,data);
             http.start();
             System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
             while (!stopping) {
@@ -255,6 +280,7 @@ final class Monitor implements AutoCloseable {
                 long wait=Math.max(1,status.totals().retryAfter()-now());
                 shutdown.await(wait,TimeUnit.SECONDS);
             }
+            if (fudp!=null) fudp.close();
         } finally {
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}

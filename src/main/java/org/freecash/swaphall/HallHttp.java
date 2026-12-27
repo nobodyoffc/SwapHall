@@ -54,7 +54,6 @@ public final class HallHttp implements AutoCloseable {
 
     /** Accept dealer settlements on POST /dealer/deliveries and relay those that settle a known order. */
     void enableRelay(Relay.Broadcaster broadcaster, java.nio.file.Path log) {
-        require(!tokens.isEmpty(),"The relay needs a dealer token");
         relay=broadcaster;
         relayLog=log;
     }
@@ -62,7 +61,7 @@ public final class HallHttp implements AutoCloseable {
     public int port() { return server.getAddress().getPort(); }
     public void start() { server.start(); }
 
-    private record Response(int code, Object body) {}
+    record Response(int code, Object body) {}
     private static Response ok(Object body) { return new Response(200,body); }
     private static Response error(int code,String message) { return new Response(code,Map.of("error",message)); }
 
@@ -176,11 +175,26 @@ public final class HallHttp implements AutoCloseable {
         if (!"POST".equals(method)) return error(405,"POST required");
         String sid=authenticate(req);
         if (sid==null) return error(401,"Dealer authorization required");
-        byte[] body=req.getRequestBody().readNBytes(210_001);
-        if (body.length>210_000) return error(413,"Delivery too large");
-        JsonElement message=JsonParser.parseString(new String(body,UTF_8));
-        require(message.isJsonObject(),"Expected JSON");
-        Relay.Request r=Relay.parse(message.getAsJsonObject());
+        return deliverFrom(sid,req.getRequestBody().readNBytes(MAX_DELIVERY+1));
+    }
+
+    static final int MAX_DELIVERY=210_000;
+
+    /**
+     * The one delivery check, for a dealer already authenticated (by its token over HTTP,
+     * or by its own key over FUDP): the settlement must match a known order of that dealer.
+     */
+    Response deliverFrom(String sid,byte[] body) throws SQLException {
+        if (relay==null) return error(501,"Relay disabled");
+        if (body.length>MAX_DELIVERY) return error(413,"Delivery too large");
+        Relay.Request r;
+        try {
+            JsonElement message=JsonParser.parseString(new String(body,UTF_8));
+            require(message.isJsonObject(),"Expected JSON");
+            r=Relay.parse(message.getAsJsonObject());
+        } catch (RuntimeException e) {
+            return error(400,"Invalid delivery");
+        }
         Event order;
         synchronized (ledger) {
             if (!monitor.get().serving()) return error(503,"Waiting for both monitored chains");

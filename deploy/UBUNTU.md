@@ -179,3 +179,19 @@ Stop the service. Keep provider metrics under data/providers-metrics.db. Prepare
 If needed, supply an independent random local SWAPHALL_DEALER_TOKEN for the dealer feed and SWAPHALL_DEALER_SID for multiple dealers, or BLOCKCHAIR_API_KEY for backup access, through config/monitor.env with mode 600. Use systemd environment-file syntax. Never include a wallet private key. No credentials are bundled.
 
 The ledger and telemetry are separate SQLite transactions. A process failure can lose a metric after a durable ledger commit. The ledger remains authoritative for the next scan. Stop the service before copying the entire data directory including any SQLite side files. Preserve a frozen directory, compare both histories and old commitments, and use a separately reviewed opening checkpoint and separate state directory for any new trial. Never delete the ledger to clear a conflict. A change to the fixed hall configuration also requires separate reviewed state. No actual signing, economic settlement, push delivery or reorganization repair is implemented here.
+
+## Dealer deliveries over FUDP
+
+A dealer phone sends its signed settlements to the hall over FUDP instead of the loopback HTTP relay. FUDP encrypts every packet between the dealer's key and the hall key, and names the sender by the FID of its key, so the hall takes a delivery only from a dealer FID in `config/hall.json` (`fch.dealer`, which the registration check confirms against the on-chain service). The delivery then goes through the same check as `POST /dealer/deliveries`. No token, certificate or tunnel is needed.
+
+1. Put the hall key on the server yourself, never through a chat or a repository: one line of 64 lowercase hex digits in `~/swaphall-monitor/config/hall.key`, then `chmod 600 config/hall.key`. The hall key holds no funds; it only identifies the hall. Its FID must be the `dealer` of the published hall service.
+2. Add to `config/monitor.env`:
+   ```
+   SWAPHALL_RELAY=on
+   SWAPHALL_FUDP_PORT=8600
+   SWAPHALL_HALL_KEY_FILE=/home/armx/swaphall-monitor/config/hall.key
+   ```
+3. Open UDP 8600 inbound, in the server's firewall (`sudo ufw allow 8600/udp`) and in the provider's security group if there is one.
+4. Restart the service. Its log prints `FUDP deliveries for <hall FID> on UDP port 8600`; check that the FID is the hall service's `dealer`.
+
+The monitor refuses to start if the key file can be read by its group or others, or if only some of these settings are present.
