@@ -52,6 +52,10 @@ if not built.is_file() or built.stat().st_mtime < newest(fcjdk / "src/main"):
     problems.append("FC-JDK jar is missing or older than its sources. Rebuild and install it from Freeverse.")
 elif sha(built) != sha(shipped):
     problems.append("target/lib FC-JDK differs from the Freeverse build. Install FC-JDK, then rerun mvn -o package.")
+for jar in ("target/swaphall.jar", "target/swaphall-report.jar"):
+    built_jar = project / jar
+    if not built_jar.is_file() or built_jar.stat().st_mtime < newest(project / "src/main"):
+        problems.append(jar + " is missing or older than its sources. Run mvn -o package first.")
 if problems and not args.allow_dirty:
     raise SystemExit("Refusing to package:\n- " + "\n- ".join(problems))
 build = {
