@@ -253,7 +253,7 @@ final class Monitor implements AutoCloseable {
         require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
         // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
         var fudp=new FudpDelivery(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
-                data.resolve("fudp"),http::deliverFrom);
+                data.resolve("fudp"),http::deliverFrom,()->health().serving());
         fudp.start();
         System.out.println("FUDP deliveries for "+fudp.fid()+" on UDP port "+port);
         return fudp;

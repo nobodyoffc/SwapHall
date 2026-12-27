@@ -27,8 +27,11 @@ import static org.freecash.swaphall.Model.*;
  */
 final class FudpDelivery implements AutoCloseable {
     static final String SERVICE = "swaphall.delivery";
+    /** For a dealer to check its link: the hall answers with the dealer's SID and whether it is serving. */
+    static final String STATUS = "swaphall.status";
 
     interface Handler { HallHttp.Response deliver(String sid, byte[] body) throws Exception; }
+    interface Status { boolean serving(); }
 
     private static final Gson JSON = new Gson();
     private final FudpNode node;
@@ -36,7 +39,8 @@ final class FudpDelivery implements AutoCloseable {
     private final ExecutorService workers = new ThreadPoolExecutor(1,2,30,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16),new ThreadPoolExecutor.AbortPolicy());
 
-    FudpDelivery(Config config, byte[] hallKey, int port, Path dataDir, Handler handler) throws java.io.IOException {
+    FudpDelivery(Config config, byte[] hallKey, int port, Path dataDir, Handler handler, Status status)
+            throws java.io.IOException {
         require(hallKey.length==32,"Invalid hall key");
         for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(),d.sid())==null,"Duplicate dealer FID");
         NodeConfig cfg = new NodeConfig().setPort(port).setDataDir(dataDir.toString())
@@ -46,8 +50,15 @@ final class FudpDelivery implements AutoCloseable {
             @Override public void onRequestReceived(String peerId, long connectionId, long requestId,
                                                     String serviceName, byte[] data) {
                 String sid = dealers.get(peerId);
-                if (!SERVICE.equals(serviceName)) { reply(peerId,connectionId,requestId,404,"Unknown service"); return; }
+                if (!SERVICE.equals(serviceName) && !STATUS.equals(serviceName)) {
+                    reply(peerId,connectionId,requestId,404,"Unknown service"); return;
+                }
                 if (sid == null) { reply(peerId,connectionId,requestId,403,"Not a dealer of this hall"); return; }
+                if (STATUS.equals(serviceName)) {
+                    send(peerId,connectionId,requestId,new HallHttp.Response(200,
+                            Map.of("sid",sid,"dealer",peerId,"hall",node.getLocalFid(),"serving",status.serving())));
+                    return;
+                }
                 try {
                     workers.submit(() -> {
                         HallHttp.Response r;

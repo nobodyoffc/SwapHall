@@ -57,7 +57,7 @@ class FudpDeliveryTest {
         try (var hall = new FudpDelivery(config(fid(dealerKey)), hallKey, port, dir.resolve("hall"), (sid, body) -> {
             seen.add(sid + " " + new String(body, UTF_8));
             return new HallHttp.Response(200, Map.of("relayed", true));
-        })) {
+        }, () -> true)) {
             hall.start();
             assertEquals(fid(hallKey), hall.fid());
 
@@ -72,6 +72,13 @@ class FudpDeliveryTest {
             var other = ask(dealerKey, "dealer2", hall, hallKey, port, "base.search", "{}".getBytes(UTF_8));
             assertEquals(404, other.getStatusCode());
             assertEquals(1, seen.size(), "Only the dealer's delivery reached the relay check");
+
+            var status = ask(dealerKey, "dealer3", hall, hallKey, port, FudpDelivery.STATUS, new byte[0]);
+            assertEquals(ResponseMessage.STATUS_SUCCESS, status.getStatusCode());
+            String text = new String(status.getData(), UTF_8);
+            assertTrue(text.contains(RelayTest.PILOT) && text.contains(fid(dealerKey)) && text.contains("\"serving\":true"), text);
+            assertEquals(403, ask(strangerKey, "stranger2", hall, hallKey, port, FudpDelivery.STATUS, new byte[0]).getStatusCode());
+            assertEquals(1, seen.size());
         }
     }
 }
