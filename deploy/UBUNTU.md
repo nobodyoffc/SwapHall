@@ -222,14 +222,14 @@ Wallets such as MyCoins read dealers, terms and payments from the hall over HTTP
 
 With `SWAPHALL_FAPI_PRICE_PER_KB` set in `config/monitor.env` (in FCH per KB, for example
 `0.00001`), the FUDP node on `SWAPHALL_FUDP_PORT` becomes a light FAPI server with the hall key,
-running the `SWAP@No1_NrC7` component. It needs FC-JDK with external components (Freeverse branch
+running the `SWAP_HALL@No1_NrC7` component. It needs FC-JDK with external components (Freeverse branch
 `claude/fapi-external-components`).
 
 | Call | Who | Price |
 |---|---|---|
-| `swap.health`, `swap.dealers`, `swap.payment` (`network`, `txid`) | anyone | free |
-| `swap.history` (`sid`, `after`, `limit`) | anyone | per KB |
-| `swap.status`, `swap.deliver` | the hall's registered dealers | free |
+| `swap_hall.health`, `swap_hall.dealers`, `swap_hall.payment` (`network`, `txid`) | anyone | free |
+| `swap_hall.history` (`sid`, `after`, `limit`) | anyone | per KB |
+| `swap_hall.status`, `swap_hall.deliver` | the hall's registered dealers | free |
 
 Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
 learns from the pinned upstream `fapi.cid.cash`. The dealer phone's `swaphall.delivery` and

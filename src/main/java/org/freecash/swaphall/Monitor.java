@@ -254,7 +254,7 @@ final class Monitor implements AutoCloseable {
         // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
         String price=System.getenv("SWAPHALL_FAPI_PRICE_PER_KB");
         if (price!=null) {
-            // The hall as a light FAPI server (SWAP@No1_NrC7) on the same node and key, which also
+            // The hall as a light FAPI server (SWAP_HALL@No1_NrC7) on the same node and key, which also
             // keeps answering the dealer's older swaphall.delivery and swaphall.status services.
             var fapi=new HallFapi(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
                     data.resolve("fapi"),http,http::deliverFrom,()->health().serving(),price,
@@ -262,7 +262,7 @@ final class Monitor implements AutoCloseable {
                         try { return ledger.status().tips().fch().height(); }
                         catch (java.sql.SQLException e) { throw new IllegalStateException(e); } } },HallFapi.UPSTREAM);
             fapi.start();
-            System.out.println("FAPI SWAP service for "+fapi.fid()+" on UDP port "+port+", "+price+" FCH per KB");
+            System.out.println("FAPI SWAP_HALL service for "+fapi.fid()+" on UDP port "+port+", "+price+" FCH per KB");
             return fapi;
         }
         var fudp=new FudpDelivery(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),

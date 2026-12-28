@@ -21,16 +21,16 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.freecash.swaphall.Model.*;
 
 /**
- * The hall as a FAPI component, SWAP@No1_NrC7. Wallets reach it with the FAPI clients they have:
- * {@code swap.health}, {@code swap.dealers} and {@code swap.payment} for everyone and free, so a
- * customer can check their own payment without a balance; {@code swap.history} for everyone at the
- * hall's price; {@code swap.status} and
- * {@code swap.deliver} for the hall's registered dealers only, free. The reads are the same as the
+ * The hall as a FAPI component, SWAP_HALL@No1_NrC7. Wallets reach it with the FAPI clients they have:
+ * {@code swap_hall.health}, {@code swap_hall.dealers} and {@code swap_hall.payment} for everyone and free, so a
+ * customer can check their own payment without a balance; {@code swap_hall.history} for everyone at the
+ * hall's price; {@code swap_hall.status} and
+ * {@code swap_hall.deliver} for the hall's registered dealers only, free. The reads are the same as the
  * HTTP API's; a delivery goes through the same check as the HTTP relay.
  */
 final class SwapComponent implements FapiComponent {
-    static final String TYPE = "SWAP@No1_NrC7";
-    static final Set<String> FREE = Set.of("swap.health", "swap.dealers", "swap.payment", "swap.status", "swap.deliver");
+    static final String TYPE = "SWAP_HALL@No1_NrC7";
+    static final Set<String> FREE = Set.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.status", "swap_hall.deliver");
 
     private final HallHttp reads;
     private final FudpDelivery.Handler deliver;
@@ -45,10 +45,10 @@ final class SwapComponent implements FapiComponent {
         for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(), d.sid()) == null, "Duplicate dealer FID");
     }
 
-    @Override public String getName() { return "SWAP"; }
+    @Override public String getName() { return "SWAP_HALL"; }
 
     @Override public List<String> getApiList() {
-        return List.of("swap.health", "swap.dealers", "swap.payment", "swap.history", "swap.status", "swap.deliver");
+        return List.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.history", "swap_hall.status", "swap_hall.deliver");
     }
 
     @Override public void initialize(FapiServer server) {
@@ -62,14 +62,14 @@ final class SwapComponent implements FapiComponent {
         try {
             JsonObject p = params(request);
             HallHttp.Response r = switch (request.getApi()) {
-                case "swap.health" -> reads.answer("/health", null);
-                case "swap.dealers" -> reads.answer("/dealers", null);
-                case "swap.payment" -> {
+                case "swap_hall.health" -> reads.answer("/health", null);
+                case "swap_hall.dealers" -> reads.answer("/dealers", null);
+                case "swap_hall.payment" -> {
                     String network = text(p, "network"), txid = text(p, "txid");
                     require(network.matches("FCH|BCH") && txid.matches("[0-9a-f]{64}"), "Invalid payment");
                     yield reads.answer("/payments/" + network + "/" + txid, null);
                 }
-                case "swap.history" -> {
+                case "swap_hall.history" -> {
                     String sid = text(p, "sid");
                     require(sid.matches("[0-9a-f]{64}"), "Invalid dealer");
                     StringBuilder q = new StringBuilder();
@@ -81,13 +81,13 @@ final class SwapComponent implements FapiComponent {
                     }
                     yield reads.answer("/dealers/" + sid + "/history", q.length() == 0 ? null : q.toString());
                 }
-                case "swap.status" -> {
+                case "swap_hall.status" -> {
                     String sid = dealers.get(peerId);
                     yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
                             : new HallHttp.Response(200, Map.of("sid", sid, "dealer", peerId,
                                     "hall", String.valueOf(hallFid), "serving", serving.getAsBoolean()));
                 }
-                case "swap.deliver" -> {
+                case "swap_hall.deliver" -> {
                     String sid = dealers.get(peerId);
                     yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
                             : deliver.deliver(sid, JSON.toJson(p).getBytes(UTF_8));

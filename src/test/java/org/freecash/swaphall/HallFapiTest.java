@@ -52,35 +52,35 @@ class HallFapiTest {
             String listed = LedgerTest.config().dealers().get(0).sid();
             try {
                 FapiClient wallet = client(walletKey, "wallet", hall, hallKey, port, sid);
-                FapiResponse health = wallet.simple("swap.health");
+                FapiResponse health = wallet.simple("swap_hall.health");
                 assertEquals(FapiCode.SUCCESS, health.getCode(), health.getMessage());
                 // What goes on the wire keeps whole numbers whole (the test client reads them as doubles).
                 var component = new SwapComponent(dealers, reads, (x, y) -> null, () -> true);
-                String wire = component.handleRequest(fapi.message.FapiRequest.operation("swap.health", Map.of()), "x").toJson();
+                String wire = component.handleRequest(fapi.message.FapiRequest.operation("swap_hall.health", Map.of()), "x").toJson();
                 assertTrue(wire.matches(".*\"height\":[0-9]+[,}].*"), "heights stay whole numbers: " + wire);
-                FapiResponse list = wallet.simple("swap.dealers");
+                FapiResponse list = wallet.simple("swap_hall.dealers");
                 assertEquals(FapiCode.SUCCESS, list.getCode(), list.getMessage());
                 assertTrue(JSON.toJson(list.getData()).contains(listed));
                 assertTrue(list.getCharged() == null || list.getCharged() == 0L);
 
                 // A priced read: a new wallet with no balance is asked to pay, as on any FAPI server.
-                FapiResponse history = wallet.operation("swap.history", Map.of("sid", listed, "limit", "10"));
+                FapiResponse history = wallet.operation("swap_hall.history", Map.of("sid", listed, "limit", "10"));
                 assertEquals(FapiCode.PAYMENT_REQUIRED, history.getCode(), history.getMessage());
 
-                assertEquals(403, wallet.operation("swap.status", Map.of()).getCode());
-                assertEquals(403, wallet.operation("swap.deliver", Map.of("order", "x")).getCode());
+                assertEquals(403, wallet.operation("swap_hall.status", Map.of()).getCode());
+                assertEquals(403, wallet.operation("swap_hall.deliver", Map.of("order", "x")).getCode());
                 // A payment lookup is free: a malformed one is refused, an unknown one is not found.
-                assertEquals(400, wallet.operation("swap.payment", Map.of("network", "ETH", "txid", "00")).getCode());
-                FapiResponse unknown = wallet.operation("swap.payment", Map.of("network", "FCH", "txid", "ab".repeat(32)));
+                assertEquals(400, wallet.operation("swap_hall.payment", Map.of("network", "ETH", "txid", "00")).getCode());
+                FapiResponse unknown = wallet.operation("swap_hall.payment", Map.of("network", "FCH", "txid", "ab".repeat(32)));
                 assertNotEquals(FapiCode.PAYMENT_REQUIRED, unknown.getCode(), unknown.getMessage());
                 assertTrue(seen.isEmpty());
 
                 FapiClient dealer = client(dealerKey, "dealer", hall, hallKey, port, sid);
-                FapiResponse status = dealer.simple("swap.status");
+                FapiResponse status = dealer.simple("swap_hall.status");
                 assertEquals(FapiCode.SUCCESS, status.getCode(), status.getMessage());
                 String s = JSON.toJson(status.getData());
                 assertTrue(s.contains(RelayTest.PILOT) && s.contains(fid(dealerKey)) && s.contains("\"serving\":true"), s);
-                FapiResponse delivered = dealer.operation("swap.deliver", Map.of("order", "x"));
+                FapiResponse delivered = dealer.operation("swap_hall.deliver", Map.of("order", "x"));
                 assertEquals(FapiCode.SUCCESS, delivered.getCode(), delivered.getMessage());
                 assertEquals(List.of(RelayTest.PILOT + " {\"order\":\"x\"}"), seen);
 
