@@ -1,0 +1,129 @@
+package org.freecash.swaphall;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import fapi.FapiCode;
+import fapi.FapiComponent;
+import fapi.message.FapiRequest;
+import fapi.message.FapiResponse;
+import fapi.service.FapiServer;
+
+import java.sql.SQLException;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.freecash.swaphall.Model.*;
+
+/**
+ * The hall as a FAPI component, SWAP@No1_NrC7. Wallets reach it with the FAPI clients they have:
+ * {@code swap.health} and {@code swap.dealers} for everyone and free; {@code swap.payment} and
+ * {@code swap.history} for everyone at the hall's price; {@code swap.status} and
+ * {@code swap.deliver} for the hall's registered dealers only, free. The reads are the same as the
+ * HTTP API's; a delivery goes through the same check as the HTTP relay.
+ */
+final class SwapComponent implements FapiComponent {
+    static final String TYPE = "SWAP@No1_NrC7";
+    static final Set<String> FREE = Set.of("swap.health", "swap.dealers", "swap.status", "swap.deliver");
+
+    private final HallHttp reads;
+    private final FudpDelivery.Handler deliver;
+    private final BooleanSupplier serving;
+    private final Map<String, String> dealers = new HashMap<>();
+    private String hallFid;
+
+    SwapComponent(Config config, HallHttp reads, FudpDelivery.Handler deliver, BooleanSupplier serving) {
+        this.reads = reads;
+        this.deliver = deliver;
+        this.serving = serving;
+        for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(), d.sid()) == null, "Duplicate dealer FID");
+    }
+
+    @Override public String getName() { return "SWAP"; }
+
+    @Override public List<String> getApiList() {
+        return List.of("swap.health", "swap.dealers", "swap.payment", "swap.history", "swap.status", "swap.deliver");
+    }
+
+    @Override public void initialize(FapiServer server) {
+        hallFid = server.getFudpNode() == null ? null : server.getFudpNode().getLocalFid();
+    }
+
+    @Override public boolean isFree(String api, String peerId) { return FREE.contains(api); }
+
+    @Override public FapiResponse handleRequest(FapiRequest request, String peerId) {
+        String id = request.getId();
+        try {
+            JsonObject p = params(request);
+            HallHttp.Response r = switch (request.getApi()) {
+                case "swap.health" -> reads.answer("/health", null);
+                case "swap.dealers" -> reads.answer("/dealers", null);
+                case "swap.payment" -> {
+                    String network = text(p, "network"), txid = text(p, "txid");
+                    require(network.matches("FCH|BCH") && txid.matches("[0-9a-f]{64}"), "Invalid payment");
+                    yield reads.answer("/payments/" + network + "/" + txid, null);
+                }
+                case "swap.history" -> {
+                    String sid = text(p, "sid");
+                    require(sid.matches("[0-9a-f]{64}"), "Invalid dealer");
+                    StringBuilder q = new StringBuilder();
+                    for (String k : new String[]{"after", "limit"}) {
+                        if (!p.has(k)) continue;
+                        String v = p.get(k).getAsString();
+                        require(v.matches("[0-9]{1,19}"), "Invalid page");
+                        q.append(q.length() == 0 ? "" : "&").append(k).append('=').append(v);
+                    }
+                    yield reads.answer("/dealers/" + sid + "/history", q.length() == 0 ? null : q.toString());
+                }
+                case "swap.status" -> {
+                    String sid = dealers.get(peerId);
+                    yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
+                            : new HallHttp.Response(200, Map.of("sid", sid, "dealer", peerId,
+                                    "hall", String.valueOf(hallFid), "serving", serving.getAsBoolean()));
+                }
+                case "swap.deliver" -> {
+                    String sid = dealers.get(peerId);
+                    yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
+                            : deliver.deliver(sid, JSON.toJson(p).getBytes(UTF_8));
+                }
+                default -> new HallHttp.Response(404, Map.of("error", "Unknown operation"));
+            };
+            return response(id, r);
+        } catch (NoSuchElementException e) {
+            return FapiResponse.error(id, FapiCode.NOT_FOUND, "Unknown dealer");
+        } catch (IllegalArgumentException | JsonParseException | IllegalStateException e) {
+            return FapiResponse.error(id, e instanceof IllegalStateException ? FapiCode.SERVICE_UNAVAILABLE : FapiCode.BAD_REQUEST,
+                    e instanceof IllegalStateException ? "Observation unavailable" : "Invalid request");
+        } catch (SQLException e) {
+            return FapiResponse.error(id, FapiCode.SERVICE_UNAVAILABLE, "Observation unavailable");
+        } catch (Exception e) {
+            return FapiResponse.error(id, FapiCode.INTERNAL_ERROR, "Request failed");
+        }
+    }
+
+    private static JsonObject params(FapiRequest request) {
+        Object o = request.getParams();
+        if (o == null) return new JsonObject();
+        JsonElement e = JSON.toJsonTree(o);
+        require(e.isJsonObject(), "Parameters must be an object");
+        return e.getAsJsonObject();
+    }
+
+    private static String text(JsonObject p, String key) {
+        require(p.has(key) && p.get(key).isJsonPrimitive(), "Missing " + key);
+        return p.get(key).getAsString();
+    }
+
+    /** 200 is FAPI's success, with the body as data; any other code is an error with its message. */
+    private static FapiResponse response(String id, HallHttp.Response r) {
+        Object plain = JSON.fromJson(JSON.toJson(r.body()), Object.class);
+        if (r.code() == 200) return FapiResponse.success(id, plain);
+        String message = plain instanceof Map<?, ?> m && m.get("error") != null ? String.valueOf(m.get("error")) : "Error " + r.code();
+        return FapiResponse.error(id, r.code(), message);
+    }
+}

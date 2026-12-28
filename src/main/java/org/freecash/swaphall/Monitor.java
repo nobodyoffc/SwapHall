@@ -240,7 +240,7 @@ final class Monitor implements AutoCloseable {
      * the relay is on. The key file holds the hall key as 64 hex digits, readable by its owner only.
      * The hall key holds no funds: it only identifies the hall to its dealers.
      */
-    private FudpDelivery fudpDelivery(HallHttp http,Path data) throws Exception {
+    private AutoCloseable fudpDelivery(HallHttp http,Path data) throws Exception {
         String port=System.getenv("SWAPHALL_FUDP_PORT"), file=System.getenv("SWAPHALL_HALL_KEY_FILE");
         if (port==null && file==null) return null;
         require(port!=null && file!=null && "on".equals(System.getenv("SWAPHALL_RELAY")),
@@ -252,6 +252,19 @@ final class Monitor implements AutoCloseable {
         String hex=Files.readString(keyFile).trim();
         require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
         // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
+        String price=System.getenv("SWAPHALL_FAPI_PRICE_PER_KB");
+        if (price!=null) {
+            // The hall as a light FAPI server (SWAP@No1_NrC7) on the same node and key, which also
+            // keeps answering the dealer's older swaphall.delivery and swaphall.status services.
+            var fapi=new HallFapi(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
+                    data.resolve("fapi"),http,http::deliverFrom,()->health().serving(),price,
+                    ()->{ synchronized (ledger) {
+                        try { return ledger.status().tips().fch().height(); }
+                        catch (java.sql.SQLException e) { throw new IllegalStateException(e); } } },HallFapi.UPSTREAM);
+            fapi.start();
+            System.out.println("FAPI SWAP service for "+fapi.fid()+" on UDP port "+port+", "+price+" FCH per KB");
+            return fapi;
+        }
         var fudp=new FudpDelivery(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
                 data.resolve("fudp"),http::deliverFrom,()->health().serving());
         fudp.start();
@@ -270,7 +283,7 @@ final class Monitor implements AutoCloseable {
             Runtime.getRuntime().addShutdownHook(hook);
             if ("on".equals(System.getenv("SWAPHALL_RELAY")))
                 http.enableRelay(Monitor::broadcast,data.resolve("relays.jsonl"));
-            FudpDelivery fudp=fudpDelivery(http,data);
+            AutoCloseable fudp=fudpDelivery(http,data);
             http.start();
             System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
             HallHttp pub=publicReader();

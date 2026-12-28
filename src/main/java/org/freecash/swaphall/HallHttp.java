@@ -154,13 +154,30 @@ public final class HallHttp implements AutoCloseable {
             synchronized (ledger) {
                 if (!monitor.get().serving()) return "/health".equals(path)
                         ? new Response(503,monitor.get()) : error(503,"Waiting for both monitored chains");
-                return read(req,path,method);
+                return read(req,path,method,req.getRequestURI().getRawQuery());
             }
         }
-        return read(req,path,method);
+        return read(req,path,method,req.getRequestURI().getRawQuery());
     }
 
-    private Response read(HttpExchange req,String path,String method) throws IOException,SQLException {
+    /**
+     * A wallet read for the hall's SWAP component, answered as GET {@code path?query} would be on
+     * this API, monitor checks included: only the paths {@link #publicPath} names, so no order feed.
+     */
+    Response answer(String path, String query) throws IOException, SQLException {
+        if (!publicPath(path)) return error(404,"Unknown operation");
+        if (monitor!=null) {
+            if (ledger==null) return "/health".equals(path)?ok(monitor.get()):error(404,"No watch configured");
+            synchronized (ledger) {
+                if (!monitor.get().serving()) return "/health".equals(path)
+                        ? new Response(503,monitor.get()) : error(503,"Waiting for both monitored chains");
+                return read(null,path,"GET",query);
+            }
+        }
+        return read(null,path,"GET",query);
+    }
+
+    private Response read(HttpExchange req,String path,String method,String query) throws IOException,SQLException {
         if (ledger.isReplay() && !"GET".equals(method)) return error(405,"Read-only replay");
         if ("/dealer/deliveries".equals(path)) return error(501,"Relay disabled");
         if ("/payments/notify".equals(path)) {
@@ -188,10 +205,9 @@ public final class HallHttp implements AutoCloseable {
         }
         boolean feed = "/dealer/orders".equals(path);
         if (feed || path.matches("/dealers/[0-9a-f]{64}/history")) {
-            String sid = feed ? authenticate(req) : path.split("/")[2];
+            String sid = feed ? (req == null ? null : authenticate(req)) : path.split("/")[2];
             if (sid == null) return error(401,"Dealer authorization required");
             Map<String,String> params = new HashMap<>();
-            String query = req.getRequestURI().getRawQuery();
             if (query != null) for (String part : query.split("&",-1)) {
                 require(part.matches("(after|limit)=[0-9]{1,19}"),"Invalid page");
                 String[] pair = part.split("=");

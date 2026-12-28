@@ -35,6 +35,9 @@ final class FudpDelivery implements AutoCloseable {
 
     private static final Gson JSON = new Gson();
     private final FudpNode node;
+    private final boolean ownNode;
+    private final Handler handler;
+    private final Status status;
     private final Map<String,String> dealers = new HashMap<>();
     private final ExecutorService workers = new ThreadPoolExecutor(1,2,30,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16),new ThreadPoolExecutor.AbortPolicy());
@@ -42,35 +45,58 @@ final class FudpDelivery implements AutoCloseable {
     FudpDelivery(Config config, byte[] hallKey, int port, Path dataDir, Handler handler, Status status)
             throws java.io.IOException {
         require(hallKey.length==32,"Invalid hall key");
-        for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(),d.sid())==null,"Duplicate dealer FID");
         NodeConfig cfg = new NodeConfig().setPort(port).setDataDir(dataDir.toString())
                 .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(30_000);
-        node = new FudpNode(hallKey, cfg);
+        this.node = new FudpNode(hallKey, cfg);
+        this.ownNode = true;
+        this.handler = handler;
+        this.status = status;
+        dealers(config);
         node.setEventListener(new NodeEventListener() {
             @Override public void onRequestReceived(String peerId, long connectionId, long requestId,
                                                     String serviceName, byte[] data) {
-                String sid = dealers.get(peerId);
-                if (!SERVICE.equals(serviceName) && !STATUS.equals(serviceName)) {
-                    reply(peerId,connectionId,requestId,404,"Unknown service"); return;
-                }
-                if (sid == null) { reply(peerId,connectionId,requestId,403,"Not a dealer of this hall"); return; }
-                if (STATUS.equals(serviceName)) {
-                    send(peerId,connectionId,requestId,new HallHttp.Response(200,
-                            Map.of("sid",sid,"dealer",peerId,"hall",node.getLocalFid(),"serving",status.serving())));
-                    return;
-                }
-                try {
-                    workers.submit(() -> {
-                        HallHttp.Response r;
-                        try { r = handler.deliver(sid, data); }
-                        catch (Exception e) { r = new HallHttp.Response(500,Map.of("error","Relay failed")); }
-                        send(peerId,connectionId,requestId,r);
-                    });
-                } catch (java.util.concurrent.RejectedExecutionException e) {
-                    reply(peerId,connectionId,requestId,503,"Busy");
-                }
+                if (!handles(serviceName)) { reply(peerId,connectionId,requestId,404,"Unknown service"); return; }
+                onRequest(peerId,connectionId,requestId,serviceName,data);
             }
         });
+    }
+
+    /**
+     * On a node another listener owns: the hall's FAPI server, which hands this the requests for
+     * {@link #handles} services and keeps the rest.
+     */
+    FudpDelivery(Config config, FudpNode node, Handler handler, Status status) {
+        this.node = node;
+        this.ownNode = false;
+        this.handler = handler;
+        this.status = status;
+        dealers(config);
+    }
+
+    private void dealers(Config config) {
+        for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(),d.sid())==null,"Duplicate dealer FID");
+    }
+
+    static boolean handles(String serviceName) { return SERVICE.equals(serviceName) || STATUS.equals(serviceName); }
+
+    void onRequest(String peerId, long connectionId, long requestId, String serviceName, byte[] data) {
+        String sid = dealers.get(peerId);
+        if (sid == null) { reply(peerId,connectionId,requestId,403,"Not a dealer of this hall"); return; }
+        if (STATUS.equals(serviceName)) {
+            send(peerId,connectionId,requestId,new HallHttp.Response(200,
+                    Map.of("sid",sid,"dealer",peerId,"hall",node.getLocalFid(),"serving",status.serving())));
+            return;
+        }
+        try {
+            workers.submit(() -> {
+                HallHttp.Response r;
+                try { r = handler.deliver(sid, data); }
+                catch (Exception e) { r = new HallHttp.Response(500,Map.of("error","Relay failed")); }
+                send(peerId,connectionId,requestId,r);
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            reply(peerId,connectionId,requestId,503,"Busy");
+        }
     }
 
     void start() throws Exception { node.start(); }
@@ -95,6 +121,6 @@ final class FudpDelivery implements AutoCloseable {
 
     @Override public void close() {
         workers.shutdown();
-        node.stop();
+        if (ownNode) node.stop();
     }
 }

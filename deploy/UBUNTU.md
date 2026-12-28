@@ -217,3 +217,21 @@ Wallets such as MyCoins read dealers, terms and payments from the hall over HTTP
    ```
 
 4. Check from anywhere: `curl https://hall.example.org/health`. A request for `/monitor` must give 404.
+
+## The hall as a FAPI server (draft, off by default)
+
+With `SWAPHALL_FAPI_PRICE_PER_KB` set in `config/monitor.env` (in FCH per KB, for example
+`0.00001`), the FUDP node on `SWAPHALL_FUDP_PORT` becomes a light FAPI server with the hall key,
+running the `SWAP@No1_NrC7` component. It needs FC-JDK with external components (Freeverse branch
+`claude/fapi-external-components`).
+
+| Call | Who | Price |
+|---|---|---|
+| `swap.health`, `swap.dealers` | anyone | free |
+| `swap.payment` (`network`, `txid`), `swap.history` (`sid`, `after`, `limit`) | anyone | per KB |
+| `swap.status`, `swap.deliver` | the hall's registered dealers | free |
+
+Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
+learns from the pinned upstream `fapi.cid.cash`. The dealer phone's `swaphall.delivery` and
+`swaphall.status` services keep working on the same port. Wallets find the hall as a FAPI service
+only once its publication declares one (FBSP2V4, not yet published).
