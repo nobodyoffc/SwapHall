@@ -131,26 +131,6 @@ class HallHttpTest {
         }
     }
 
-    @Test void thePublicReaderServesOnlyWalletReadsForItsHost() throws Exception {
-        try (Ledger db = new Ledger(dir.resolve("db"),LedgerTest.config());
-             HallHttp http = HallHttp.publicReader(db,0,"hall.example.org",null)) {
-            http.start();
-            int port = http.port();
-            String sid = "a".repeat(64), txid = "b".repeat(64);
-            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/health"));
-            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/dealers"));
-            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/payments/FCH/" + txid));
-            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/dealers/" + db.config().dealers().get(0).sid() + "/history"));
-            assertEquals(421, rawStatus(port, "attacker.example", "GET", "/dealers"));
-            // Nothing a dealer or the owner uses.
-            for (String path : new String[]{"/monitor", "/dealer/orders", "/payments/notify", "/dealers/x/history", "/payments/LTC/" + txid})
-                assertEquals(404, rawStatus(port, "hall.example.org", "GET", path), path);
-            assertEquals(405, rawStatus(port, "hall.example.org", "POST", "/dealer/deliveries"));
-            assertEquals(405, rawStatus(port, "hall.example.org", "POST", "/payments/notify"));
-        }
-        assertThrows(IllegalArgumentException.class, () -> HallHttp.publicReader(null, 0, "not a host", null));
-    }
-
     @Test void untrustedHintsNeverCreateOrdersOrAffectTheScanner() throws Exception {
         Config c = LedgerTest.config();
         String sid = c.dealers().get(0).sid();

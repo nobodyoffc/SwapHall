@@ -27,11 +27,6 @@ public final class HallHttp implements AutoCloseable {
     private final Clock clock;
     private long minute;
     private int requests;
-    /** Set for the public reader: the host name its reverse proxy forwards, and its request budget. */
-    private String publicHost;
-    private long publicMinute;
-    private int publicRequests;
-    static final int PUBLIC_PER_MINUTE = 600;
 
     public HallHttp(Ledger ledger, int port, Map<String,String> dealerTokens) throws IOException {
         this(ledger,port,dealerTokens,Clock.systemUTC());
@@ -63,21 +58,7 @@ public final class HallHttp implements AutoCloseable {
         relayLog=log;
     }
 
-    /**
-     * The public reader, for wallets: on loopback behind a TLS reverse proxy that forwards
-     * {@code host}. It answers only GET /health, /dealers, /dealers/SID/history and
-     * /payments/(FCH|BCH)/TXID, the same reads as the private API, and nothing a dealer or the
-     * owner uses: no /monitor diagnostics, order feed, payment hints or deliveries.
-     */
-    static HallHttp publicReader(Ledger ledger, int port, String host, java.util.function.Supplier<Monitor.Health> monitor)
-            throws IOException {
-        require(host != null && host.matches("[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+"),
-                "Invalid public host");
-        HallHttp h = new HallHttp(ledger, port, Map.of(), Clock.systemUTC(), monitor);
-        h.publicHost = host;
-        return h;
-    }
-
+    /** The reads wallets get through the SWAP_HALL component: no diagnostics, order feed, hints or deliveries. */
     static boolean publicPath(String path) {
         return path.equals("/health") || path.equals("/dealers") || path.matches("/dealers/[0-9a-f]{64}/history")
                 || path.matches("/payments/(FCH|BCH)/[0-9a-f]{64}");
@@ -94,8 +75,7 @@ public final class HallHttp implements AutoCloseable {
         try (req) {
             Response res;
             try {
-                res = publicHost != null ? publicRoute(req)
-                        : loopbackHost(req) ? route(req) : error(421,"Unexpected host");
+                res = loopbackHost(req) ? route(req) : error(421,"Unexpected host");
             } catch (NoSuchElementException e) {
                 res = error(404,"Unknown dealer");
             } catch (IllegalArgumentException | JsonParseException e) {
@@ -122,21 +102,6 @@ public final class HallHttp implements AutoCloseable {
         if (monitor!=null) json.addProperty("continuous",true);
         json.addProperty("snapshotId",ledger.snapshotId(status));
         return ok(json);
-    }
-
-    private Response publicRoute(HttpExchange req) throws IOException, SQLException {
-        List<String> hosts = req.getRequestHeaders().get("Host");
-        if (hosts == null || hosts.size() != 1 || !(hosts.get(0).toLowerCase(Locale.ROOT).equals(publicHost) || loopbackHost(req)))
-            return error(421,"Unexpected host");
-        if (!"GET".equals(req.getRequestMethod())) return error(405,"GET required");
-        String path = req.getRequestURI().getRawPath();
-        if (!publicPath(path)) return error(404,"Unknown operation");
-        synchronized (this) {
-            long now = clock.millis() / 60_000;
-            if (publicMinute != now) { publicMinute = now; publicRequests = 0; }
-            if (++publicRequests > PUBLIC_PER_MINUTE) return error(429,"Busy: try again in a minute");
-        }
-        return route(req);
     }
 
     private Response route(HttpExchange req) throws IOException, SQLException {
