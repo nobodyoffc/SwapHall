@@ -273,6 +273,11 @@ final class Monitor implements AutoCloseable {
             FudpDelivery fudp=fudpDelivery(http,data);
             http.start();
             System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
+            HallHttp pub=publicReader();
+            if (pub!=null) {
+                pub.start();
+                System.out.println("Public reader for "+System.getenv("SWAPHALL_PUBLIC_HOST")+" at http://127.0.0.1:"+pub.port());
+            }
             while (!stopping) {
                 var status=poll(this::live);
                 System.out.println(JSON.toJson(status));
@@ -281,11 +286,21 @@ final class Monitor implements AutoCloseable {
                 shutdown.await(wait,TimeUnit.SECONDS);
             }
             if (fudp!=null) fudp.close();
+            if (pub!=null) pub.close();
         } finally {
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
         }
     }
+    /** The public reader, when SWAPHALL_PUBLIC_PORT and SWAPHALL_PUBLIC_HOST are both set. */
+    private HallHttp publicReader() throws java.io.IOException {
+        String port=System.getenv("SWAPHALL_PUBLIC_PORT"), host=System.getenv("SWAPHALL_PUBLIC_HOST");
+        if (port==null && host==null) return null;
+        require(port!=null && host!=null && port.matches("[0-9]{2,5}") && ledger!=null,
+                "SWAPHALL_PUBLIC_PORT and SWAPHALL_PUBLIC_HOST go together, with a watch configured");
+        return HallHttp.publicReader(ledger,Integer.parseInt(port),host,this::health);
+    }
+
     /** FCH through either pinned FAPI server, BCH through the configured Electrum servers. */
     static String broadcast(Network network, String raw) throws Exception {
         if (network==Network.BCH) {

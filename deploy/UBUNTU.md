@@ -195,3 +195,25 @@ A dealer phone sends its signed settlements to the hall over FUDP instead of the
 4. Restart the service. Its log prints `FUDP deliveries for <hall FID> on UDP port 8600`; check that the FID is the hall service's `dealer`.
 
 The monitor refuses to start if the key file can be read by its group or others, or if only some of these settings are present.
+
+## Public reader for wallets
+
+Wallets such as MyCoins read dealers, terms and payments from the hall over HTTPS. The hall serves those reads on a second loopback port, and a TLS reverse proxy puts them on the hall's domain. The public reader answers only `GET /health`, `/dealers`, `/dealers/SID/history` and `/payments/(FCH|BCH)/TXID`, the same reads as the private API, at most 600 requests a minute. `/monitor`, the dealer order feed, payment hints and deliveries stay on the private port.
+
+1. Point a DNS name, for example `hall.example.org`, at the server, and open TCP 80 and 443 in the firewall and the provider's security group (80 is only for the certificate).
+2. Install Caddy (needs sudo once): `sudo apt install caddy`, then put this in `/etc/caddy/Caddyfile` and `sudo systemctl reload caddy`. Caddy obtains and renews the certificate itself.
+
+   ```
+   hall.example.org {
+       reverse_proxy 127.0.0.1:8790
+   }
+   ```
+
+3. Add to `config/monitor.env`, then restart the monitor:
+
+   ```
+   SWAPHALL_PUBLIC_PORT=8790
+   SWAPHALL_PUBLIC_HOST=hall.example.org
+   ```
+
+4. Check from anywhere: `curl https://hall.example.org/health`. A request for `/monitor` must give 404.

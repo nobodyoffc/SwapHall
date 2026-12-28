@@ -102,9 +102,13 @@ class HallHttpTest {
     }
 
     private static int rawStatus(int port, String hostHeader) throws IOException {
+        return rawStatus(port, hostHeader, "GET", "/health");
+    }
+
+    private static int rawStatus(int port, String hostHeader, String method, String path) throws IOException {
         try (Socket socket = new Socket("127.0.0.1", port)) {
             socket.setSoTimeout(4000);
-            String request = "GET /health HTTP/1.1\r\n" + (hostHeader == null ? "" : "Host: " + hostHeader + "\r\n")
+            String request = method + " " + path + " HTTP/1.1\r\n" + (method.equals("POST") ? "Content-Length: 0\r\n" : "") + (hostHeader == null ? "" : "Host: " + hostHeader + "\r\n")
                     + "Connection: close\r\n\r\n";
             socket.getOutputStream().write(request.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             String status = new BufferedReader(new InputStreamReader(socket.getInputStream())).readLine();
@@ -125,6 +129,26 @@ class HallHttpTest {
             int missing = rawStatus(port, null);
             assertTrue(missing == 400 || missing == 421, "missing Host gave " + missing);
         }
+    }
+
+    @Test void thePublicReaderServesOnlyWalletReadsForItsHost() throws Exception {
+        try (Ledger db = new Ledger(dir.resolve("db"),LedgerTest.config());
+             HallHttp http = HallHttp.publicReader(db,0,"hall.example.org",null)) {
+            http.start();
+            int port = http.port();
+            String sid = "a".repeat(64), txid = "b".repeat(64);
+            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/health"));
+            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/dealers"));
+            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/payments/FCH/" + txid));
+            assertEquals(200, rawStatus(port, "hall.example.org", "GET", "/dealers/" + db.config().dealers().get(0).sid() + "/history"));
+            assertEquals(421, rawStatus(port, "attacker.example", "GET", "/dealers"));
+            // Nothing a dealer or the owner uses.
+            for (String path : new String[]{"/monitor", "/dealer/orders", "/payments/notify", "/dealers/x/history", "/payments/LTC/" + txid})
+                assertEquals(404, rawStatus(port, "hall.example.org", "GET", path), path);
+            assertEquals(405, rawStatus(port, "hall.example.org", "POST", "/dealer/deliveries"));
+            assertEquals(405, rawStatus(port, "hall.example.org", "POST", "/payments/notify"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> HallHttp.publicReader(null, 0, "not a host", null));
     }
 
     @Test void untrustedHintsNeverCreateOrdersOrAffectTheScanner() throws Exception {
