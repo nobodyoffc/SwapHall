@@ -96,11 +96,11 @@ class HallFapiTest {
                 assertEquals(FapiCode.SUCCESS, delivered.getCode(), delivered.getMessage());
                 assertEquals(List.of(RelayTest.PILOT + " {\"order\":\"x\"}"), seen);
 
-                // The phone's older service still reaches the same check on the same node and key.
+                // The older swaphall.delivery is retired: it never reaches the relay check.
                 ResponseMessage legacy = dealerNode().request(hall.fid(), FudpDelivery.SERVICE, "{\"order\":\"y\"}".getBytes(UTF_8))
                         .get(15, TimeUnit.SECONDS);
-                assertEquals(ResponseMessage.STATUS_SUCCESS, legacy.getStatusCode());
-                assertEquals(2, seen.size());
+                assertNotEquals(ResponseMessage.STATUS_SUCCESS, legacy.getStatusCode());
+                assertEquals(1, seen.size());
             } finally {
                 for (FudpNode n : nodes) n.stop();
             }

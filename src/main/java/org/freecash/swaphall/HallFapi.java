@@ -25,8 +25,8 @@ import static org.freecash.swaphall.Model.*;
  * The hall as a light FAPI server on its FUDP node, with the hall key. It runs FC-JDK's own
  * request handling and economics (balances, credit, recharge to the hall's FID, per-KB prices)
  * for the {@link SwapComponent}, and reads the FCH chain for recharges from a pinned FAPI
- * server. The older dealer services on the same node, {@code swaphall.delivery} and
- * {@code swaphall.status}, still go to {@link FudpDelivery}. Nothing here signs or sends a
+ * server. Dealers use {@code swap_hall.deliver} and {@code swap_hall.status}; the older
+ * {@code swaphall.delivery} and {@code swaphall.status} are retired. Nothing here signs or sends a
  * transaction: FAPI's settlement only keeps its own accounts.
  */
 final class HallFapi implements AutoCloseable {
@@ -35,7 +35,6 @@ final class HallFapi implements AutoCloseable {
 
     private final FudpNode node;
     private final FapiServer server;
-    private final FudpDelivery legacy;
     private final ReadSession upstreamSession;
 
     /**
@@ -69,8 +68,7 @@ final class HallFapi implements AutoCloseable {
         service.setDealer(hallFid);                    // recharges are paid to the hall's FID
         service.setComponents(List.of(SwapComponent.TYPE));
         service.setPricePerKB(pricePerKB);
-        legacy = new FudpDelivery(config, node, deliver, serving::getAsBoolean);
-        server = new Server(service, new HallSettings(service, hallFid, dataDir.resolve("fapi"), upstream, fchTip), legacy);
+        server = new FapiServer(service, null, null, new HallSettings(service, hallFid, dataDir.resolve("fapi"), upstream, fchTip));
         server.setFudpNode(node);
         server.initialize();
         server.registerComponent(new SwapComponent(config, reads, deliver, serving));
@@ -84,7 +82,6 @@ final class HallFapi implements AutoCloseable {
 
     @Override public void close() throws IOException {
         try {
-            legacy.close();
             server.stopComponents();
             server.closeBalanceManager();
             if (server.getBlockEventDispatcher() != null) server.getBlockEventDispatcher().close();
@@ -93,19 +90,6 @@ final class HallFapi implements AutoCloseable {
         } finally {
             node.stop();
             if (upstreamSession != null) upstreamSession.close();
-        }
-    }
-
-    /** FC-JDK's FAPI server, except that the dealer's older FUDP services keep their handler. */
-    private static final class Server extends FapiServer {
-        private final FudpDelivery legacy;
-        Server(Service service, Settings settings, FudpDelivery legacy) {
-            super(service, null, null, settings);
-            this.legacy = legacy;
-        }
-        @Override public void onRequestReceived(String peerId, long connectionId, long requestId, String serviceName, byte[] data) {
-            if (FudpDelivery.handles(serviceName)) legacy.onRequest(peerId, connectionId, requestId, serviceName, data);
-            else super.onRequestReceived(peerId, connectionId, requestId, serviceName, data);
         }
     }
 
