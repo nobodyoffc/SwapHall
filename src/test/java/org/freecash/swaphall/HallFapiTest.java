@@ -54,6 +54,10 @@ class HallFapiTest {
                 FapiClient wallet = client(walletKey, "wallet", hall, hallKey, port, sid);
                 FapiResponse health = wallet.simple("swap.health");
                 assertEquals(FapiCode.SUCCESS, health.getCode(), health.getMessage());
+                // What goes on the wire keeps whole numbers whole (the test client reads them as doubles).
+                var component = new SwapComponent(dealers, reads, (x, y) -> null, () -> true);
+                String wire = component.handleRequest(fapi.message.FapiRequest.operation("swap.health", Map.of()), "x").toJson();
+                assertTrue(wire.matches(".*\"height\":[0-9]+[,}].*"), "heights stay whole numbers: " + wire);
                 FapiResponse list = wallet.simple("swap.dealers");
                 assertEquals(FapiCode.SUCCESS, list.getCode(), list.getMessage());
                 assertTrue(JSON.toJson(list.getData()).contains(listed));

@@ -122,9 +122,11 @@ final class SwapComponent implements FapiComponent {
 
     /** 200 is FAPI's success, with the body as data; any other code is an error with its message. */
     private static FapiResponse response(String id, HallHttp.Response r) {
-        Object plain = JSON.fromJson(JSON.toJson(r.body()), Object.class);
-        if (r.code() == 200) return FapiResponse.success(id, plain);
-        String message = plain instanceof Map<?, ?> m && m.get("error") != null ? String.valueOf(m.get("error")) : "Error " + r.code();
+        // As a JSON tree, so whole numbers stay whole: a plain Object would turn them into doubles.
+        JsonElement body = JSON.toJsonTree(r.body());
+        if (r.code() == 200) return FapiResponse.success(id, body);
+        String message = body.isJsonObject() && body.getAsJsonObject().has("error")
+                ? body.getAsJsonObject().get("error").getAsString() : "Error " + r.code();
         return FapiResponse.error(id, r.code(), message);
     }
 }
