@@ -81,6 +81,15 @@ public final class RegistrationCheck {
             String cashAddr=KeyTools.hash160ToBchBech32Addr(KeyTools.addrToHash160(fid));
             if (!cashAddr.equals(d.bch().address(role))) return false;
         }
+        // Earlier dealer addresses pair the same way, in the same order.
+        var fch=d.fch().previousDealers();
+        var bch=d.bch().previousDealers();
+        if (fch.size()!=bch.size()) return false;
+        for (int i=0;i<fch.size();i++) {
+            FchHistory.validateAddress(fch.get(i).dealer());
+            if (!KeyTools.hash160ToBchBech32Addr(KeyTools.addrToHash160(fch.get(i).dealer())).equals(bch.get(i).dealer()))
+                return false;
+        }
         return true;
     }
 }

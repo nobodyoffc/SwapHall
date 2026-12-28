@@ -24,10 +24,30 @@ public final class Model {
         public Head get(Network network) { return network == Network.FCH ? fch : bch; }
     }
 
+    /**
+     * A dealer address this side used before a dealer key change (a lost phone replaced), kept
+     * watched so the old key's history stays visible. Payments to it in blocks before
+     * {@code sweptAt}, the block of its final sweep to the vault, are the old key's orders, which
+     * the new key settles; payments from that block on are late, refunded by hand, so the hall
+     * lists them for review. The hall never relays a transaction the old key signs.
+     */
+    public record Previous(String dealer, long openingDealer, long sweptAt) {
+        public Previous {
+            require(label(dealer) && openingDealer >= 0 && sweptAt > 0, "Invalid previous dealer address");
+        }
+    }
+
     public record Side(String dealer, String vault, String recovery, long openingDealer,
                        long openingVault, long openingRecovery, int confirmations, long feeRate,
-                       long minOutput, int exposureBps) {
+                       long minOutput, int exposureBps, List<Previous> previous) {
+        public Side(String dealer, String vault, String recovery, long openingDealer, long openingVault,
+                    long openingRecovery, int confirmations, long feeRate, long minOutput, int exposureBps) {
+            this(dealer, vault, recovery, openingDealer, openingVault, openingRecovery, confirmations, feeRate,
+                    minOutput, exposureBps, null);
+        }
         public Side {
+            // Kept null when empty, so a configuration without previous addresses binds as before.
+            previous = previous == null || previous.isEmpty() ? null : List.copyOf(previous);
             require(label(dealer) && label(vault) && label(recovery), "Missing watch address");
             require(openingDealer >= 0 && openingVault >= 0 && openingRecovery >= 0
                     && confirmations > 0, "Invalid side");
@@ -47,6 +67,8 @@ public final class Model {
         public long refundFee() { return fee(feeRate, 1, 1); }
         /** Charged on a payout: one input, the customer's output, change and the reference. */
         public long payoutFee() { return fee(feeRate, 1, 2); }
+        /** Earlier dealer addresses, oldest first. */
+        public List<Previous> previousDealers() { return previous == null ? List.of() : previous; }
         String address(Role role) {
             return switch (role) {
                 case DEALER -> dealer;
@@ -75,7 +97,10 @@ public final class Model {
         public Side side(Network network) { return network == Network.FCH ? fch : bch; }
     }
 
-    public record Watch(Dealer dealer, Role role) {}
+    /** A watched address: its role, its balance at the start, and for an earlier dealer address the block of its sweep. */
+    public record Watch(Dealer dealer, Role role, long opening, long sweptAt) {
+        boolean afterSweep(long height) { return height >= sweptAt; }
+    }
     public record Config(String hallId, List<String> allowedOwners, Tips start, List<Dealer> dealers) {
         public Config {
             allowedOwners = List.copyOf(allowedOwners);
@@ -88,14 +113,23 @@ public final class Model {
                 require(hallId.equals(dealer.swapHallId) && allowedOwners.contains(dealer.owner),
                         "Hall or owner not approved");
                 require(ids.add(dealer.sid), "Duplicate dealer");
-                for (Network n : Network.values()) for (Role r : Role.values())
-                    require(addresses.add(n + "|" + dealer.side(n).address(r)), "Overlapping watch address");
+                for (Network n : Network.values()) {
+                    for (Role r : Role.values())
+                        require(addresses.add(n + "|" + dealer.side(n).address(r)), "Overlapping watch address");
+                    for (Previous p : dealer.side(n).previousDealers())
+                        require(addresses.add(n + "|" + p.dealer()), "Overlapping watch address");
+                }
             }
         }
         public Map<String,Watch> watches(Network n) {
             Map<String,Watch> out = new TreeMap<>();
-            for (Dealer dealer : dealers) for (Role r : Role.values())
-                out.put(dealer.side(n).address(r), new Watch(dealer,r));
+            for (Dealer dealer : dealers) {
+                Side side = dealer.side(n);
+                for (Role r : Role.values())
+                    out.put(side.address(r), new Watch(dealer, r, side.opening(r), Long.MAX_VALUE));
+                for (Previous p : side.previousDealers())
+                    out.put(p.dealer(), new Watch(dealer, Role.DEALER, p.openingDealer(), p.sweptAt()));
+            }
             return Collections.unmodifiableMap(out);
         }
         Dealer dealer(String sid) {

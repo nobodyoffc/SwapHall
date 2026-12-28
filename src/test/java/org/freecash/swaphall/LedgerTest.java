@@ -102,6 +102,61 @@ class LedgerTest {
         assertThrows(IllegalArgumentException.class,()->new Ledger(file,changed));
     }
 
+    /** The example dealer after a key change: a new dealer address, the old one kept as previous, swept at block 102. */
+    static Config replaced(Config c) {
+        Dealer d = c.dealers().get(0);
+        String fid = core.crypto.KeyTools.hash160ToFchAddr(java.util.HexFormat.of().parseHex(digest("new dealer key").substring(0,40)));
+        String cash = core.crypto.KeyTools.hash160ToBchBech32Addr(java.util.HexFormat.of().parseHex(digest("new dealer key").substring(0,40)));
+        Side f = d.fch(), b = d.bch();
+        Side fch = new Side(fid,f.vault(),f.recovery(),0,f.openingVault(),f.openingRecovery(),f.confirmations(),
+                f.feeRate(),f.minOutput(),f.exposureBps(),List.of(new Previous(f.dealer(),f.openingDealer(),102)));
+        Side bch = new Side(cash,b.vault(),b.recovery(),0,b.openingVault(),b.openingRecovery(),b.confirmations(),
+                b.feeRate(),b.minOutput(),b.exposureBps(),List.of(new Previous(b.dealer(),b.openingDealer(),102)));
+        Dealer moved = new Dealer(d.sid(),d.owner(),d.swapHallId(),d.revision(),d.swapBps(),d.hallBps(),fch,bch);
+        return new Config(c.hallId(),c.allowedOwners(),c.start(),List.of(moved));
+    }
+
+    @Test void aPreviousDealerAddressKeepsItsOrdersAndSendsLaterPaymentsToReview() throws Exception {
+        Config before = config();
+        Config c = replaced(before);
+        Dealer dealer = c.dealers().get(0);
+        String old = before.dealers().get(0).fch().dealer();
+        String now = dealer.fch().dealer();
+        assertFalse(JSON.toJson(before).contains("previous"),"A configuration without previous addresses binds as before");
+        Source moves = (start,addresses) -> {
+            assertTrue(addresses.containsAll(Set.of(old,now)));
+            Head a = new Head(100,digest("a")), b = new Head(101,digest("b")), sw = new Head(102,digest("sweep")),
+                    d = new Head(103,digest("d"));
+            Movement order = new Movement(digest("order"),1,List.of(),List.of(new Leg(0,old,700)));
+            Movement sweep = new Movement(digest("sweep tx"),1,List.of(new Leg(0,old,700)),
+                    List.of(new Leg(0,dealer.fch().vault(),600)));
+            Movement same = new Movement(digest("same block"),2,List.of(),List.of(new Leg(0,old,900)));
+            Movement late = new Movement(digest("late"),1,List.of(),List.of(new Leg(0,old,800)));
+            Movement fresh = new Movement(digest("fresh"),2,List.of(),List.of(new Leg(0,now,500)));
+            return new Window(start,d,List.of(new Frame(a,start.hash(),100,List.of(order)),
+                    new Frame(b,a.hash(),200,List.of()),new Frame(sw,b.hash(),300,List.of(sweep,same)),
+                    new Frame(d,sw.hash(),400,List.of(late,fresh))));
+        };
+        try (Ledger db = new Ledger(dir.resolve("db"),c)) {
+            assertEquals(Coverage.COMPLETE,new HallScanner(db,moves,(h,a)->new Window(h,h,List.of())).scan().coverage());
+            assertEquals(Kind.PAYMENT,db.payments(Network.FCH,digest("order")).get(0).event().kind());
+            assertEquals(Kind.INTERNAL,db.payments(Network.FCH,digest("sweep tx")).get(0).event().kind());
+            assertEquals(Kind.REVIEW,db.payments(Network.FCH,digest("same block")).get(0).event().kind());
+            assertEquals(Kind.REVIEW,db.payments(Network.FCH,digest("late")).get(0).event().kind());
+            assertEquals(Kind.PAYMENT,db.payments(Network.FCH,digest("fresh")).get(0).event().kind());
+            // The reserve counts only the current dealer address and the vault.
+            Balance fch = db.listings().get(0).fch();
+            assertEquals(500,fch.dealer());
+            assertEquals(before.dealers().get(0).fch().openingVault()+600,fch.vault());
+        }
+        // An earlier address may not overlap a current one. (Pairing is checked in RelayTest: these are fictional.)
+        Side f = dealer.fch();
+        assertThrows(IllegalArgumentException.class,()->new Config(c.hallId(),c.allowedOwners(),c.start(),List.of(
+                new Dealer(dealer.sid(),dealer.owner(),dealer.swapHallId(),dealer.revision(),0,0,
+                        new Side(f.dealer(),f.vault(),f.recovery(),0,0,0,1,1,546,2000,List.of(new Previous(f.vault(),0,103))),
+                        dealer.bch()))));
+    }
+
     @Test void anInputFromTheDealerMakesEveryOutputInternal() throws Exception {
         // A transaction mixing a dealer coin with an outside payer's coin needs the dealer's key.
         // The source reports only watched legs, so it is a dealer transfer: no order, no swap.

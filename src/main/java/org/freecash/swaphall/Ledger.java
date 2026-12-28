@@ -82,8 +82,7 @@ public final class Ledger implements AutoCloseable {
                     write("INSERT INTO blocks VALUES(?,?,?,?)", n,origin.height(),origin.hash(),0);
                     for (var w : config.watches(n).entrySet()) {
                         Watch owner = w.getValue();
-                        write("INSERT INTO balances VALUES(?,?,?)",n,w.getKey(),
-                                owner.dealer().side(n).opening(owner.role()));
+                        write("INSERT INTO balances VALUES(?,?,?)",n,w.getKey(),owner.opening());
                     }
                 }
             }
@@ -159,6 +158,8 @@ public final class Ledger implements AutoCloseable {
                     if (tx.position() == 0) kind = Kind.REVIEW; // A block reward has no payer.
                     else if (!senders.isEmpty())
                         kind = senders.equals(Set.of(sid)) ? Kind.INTERNAL : Kind.REVIEW;
+                    // A payment to an earlier dealer address after its sweep: the new key never settles it.
+                    else if (w.afterSweep(block.height())) kind = Kind.REVIEW;
                     else if (w.role() == Role.VAULT) kind = Kind.DONATION;
                     else if (w.role() == Role.RECOVERY || tx.outputs().size() != 1) kind = Kind.REVIEW;
                     else kind = Kind.PAYMENT;

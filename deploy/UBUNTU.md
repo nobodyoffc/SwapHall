@@ -180,6 +180,16 @@ If needed, supply an independent random local SWAPHALL_DEALER_TOKEN for the deal
 
 The ledger and telemetry are separate SQLite transactions. A process failure can lose a metric after a durable ledger commit. The ledger remains authoritative for the next scan. Stop the service before copying the entire data directory including any SQLite side files. Preserve a frozen directory, compare both histories and old commitments, and use a separately reviewed opening checkpoint and separate state directory for any new trial. Never delete the ledger to clear a conflict. A change to the fixed hall configuration also requires separate reviewed state. No actual signing, economic settlement, push delivery or reorganization repair is implemented here.
 
+## A dealer key change
+
+When the owner replaces a lost dealer phone (MySwap `INCIDENTS.md`), the dealer service names a new `dealerPubkey`. The hall follows it only from its configuration, after the old key's sweeps are final:
+
+1. Stop the service and set the old `data/watch.db` (and its `-shm` and `-wal` files) aside.
+2. In `config/hall.json`, for each of `fch` and `bch`: move the old `dealer` address and its `openingDealer` into a new `previous` list as `{"dealer": …, "openingDealer": …, "sweptAt": H}`, where `H` is the block height of that chain's sweep. Set `dealer` to the new key's address on that chain and `openingDealer` to its balance at the `start` checkpoint (normally 0). Set `revision` to the dealer update naming the new key. Keep `start`, so the rescan covers the old key's history.
+3. Run `java -jar swaphall.jar --check-monitor config`, then `--check-registration` as for any revision, and start the service. It rescans from `start`.
+
+From then on, payments to the old address in blocks before its sweep stay the old key's orders, which the new phone settles with the new key; payments to it from the sweep's block on are listed for review (the owner refunds them by hand). The reserve counts only the new dealer address and the vault. The hall relays only transactions the new key signs.
+
 ## Dealer deliveries over FUDP
 
 A dealer phone sends its signed settlements to the hall over FUDP instead of the loopback HTTP relay. FUDP encrypts every packet between the dealer's key and the hall key, and names the sender by the FID of its key, so the hall takes a delivery only from a dealer FID in `config/hall.json` (`fch.dealer`, which the registration check confirms against the on-chain service). The delivery then goes through the same check as `POST /dealer/deliveries`. No token, certificate or tunnel is needed.

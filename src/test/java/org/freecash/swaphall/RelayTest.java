@@ -45,6 +45,44 @@ class RelayTest {
         assertEquals(99000, refund.amount());
     }
 
+    @Test void afterAKeyChangeTheOldKeysSignatureIsRefused() {
+        // The rehearsal refund was signed by FJj1T7…; with that address only previous, it no longer relays.
+        Config c = config(PILOT);
+        Dealer d = c.dealers().get(0);
+        Side f = d.fch(), b = d.bch();
+        String hash = "11".repeat(20);
+        Side fch = new Side(core.crypto.KeyTools.hash160ToFchAddr(java.util.HexFormat.of().parseHex(hash)), f.vault(), f.recovery(), 0, 0, 0, 30, 1, 546, 2000,
+                List.of(new Previous(f.dealer(), 1, 5)));
+        Side bch = new Side(core.crypto.KeyTools.hash160ToBchBech32Addr(java.util.HexFormat.of().parseHex(hash)), b.vault(), b.recovery(), 0, 0, 0, 10, 1, 546, 2000,
+                List.of(new Previous(b.dealer(), 1, 5)));
+        Dealer moved = new Dealer(d.sid(), d.owner(), d.swapHallId(), d.revision(), 20, 5, fch, bch);
+        Config after = new Config(c.hallId(), c.allowedOwners(), c.start(), List.of(moved));
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> Relay.check(after, REFUNDED, req(Network.FCH, REFUNDED, Relay.Action.REFUND, REFUND)));
+        assertEquals("An input is not signed by the dealer key", e.getMessage());
+    }
+
+    @Test void theWatchConfigAcceptsPairedPreviousAddressesOnly(@TempDir Path dir) throws Exception {
+        Config c = config(PILOT);
+        Dealer d = c.dealers().get(0);
+        String hash = "11".repeat(20);
+        Side fch = new Side(core.crypto.KeyTools.hash160ToFchAddr(java.util.HexFormat.of().parseHex(hash)), d.fch().vault(), d.fch().recovery(), 0, 0, 0, 30, 1, 546, 2000,
+                List.of(new Previous(d.fch().dealer(), 1, 5)));
+        Side bch = new Side(core.crypto.KeyTools.hash160ToBchBech32Addr(java.util.HexFormat.of().parseHex(hash)), d.bch().vault(), d.bch().recovery(), 0, 0, 0, 10, 1, 546, 2000,
+                List.of(new Previous(d.bch().dealer(), 1, 5)));
+        Config after = new Config(c.hallId(), c.allowedOwners(), c.start(),
+                List.of(new Dealer(d.sid(), d.owner(), d.swapHallId(), d.revision(), 20, 5, fch, bch)));
+        String json = JSON.toJson(after);
+        Files.writeString(dir.resolve("hall.json"), json);
+        assertEquals(after, Monitor.readWatch(dir));
+        Files.writeString(dir.resolve("hall.json"), json.replace("\"sweptAt\":5", "\"until\":5"));
+        assertThrows(IllegalArgumentException.class, () -> Monitor.readWatch(dir));
+        // The BCH previous address is the current FCH one's pair: not paired with the FCH previous address.
+        Files.writeString(dir.resolve("hall.json"), json.replace(d.bch().dealer(), bch.dealer()).replaceFirst(
+                "\"dealer\":\"" + bch.dealer() + "\"", "\"dealer\":\"" + d.bch().dealer() + "\""));
+        assertThrows(RuntimeException.class, () -> Monitor.readWatch(dir));
+    }
+
     @Test void anythingElseIsRefused() {
         Config pilot = config(PILOT);
         // Another action's reference, the wrong chain, another order, a hold to a customer.

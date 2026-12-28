@@ -183,7 +183,18 @@ final class Monitor implements AutoCloseable {
                     && dealer.getAsJsonPrimitive("hallBps").isNumber(),"Missing dealer fields");
             for (String asset:List.of("fch","bch")) {
                 var side=dealer.getAsJsonObject(asset);
-                require(side.keySet().equals(Set.of("dealer","vault","recovery","openingDealer","openingVault",
+                Set<String> fields=new HashSet<>(side.keySet());
+                if (fields.remove("previous")) {
+                    require(side.get("previous").isJsonArray() && !side.getAsJsonArray("previous").isEmpty(),
+                            "Previous dealer addresses must be a list");
+                    for (var p:side.getAsJsonArray("previous")) {
+                        require(p.isJsonObject() && p.getAsJsonObject().keySet().equals(Set.of("dealer","openingDealer","sweptAt"))
+                                && p.getAsJsonObject().getAsJsonPrimitive("openingDealer").isNumber()
+                                && p.getAsJsonObject().getAsJsonPrimitive("sweptAt").isNumber(),
+                                "Missing previous dealer fields");
+                    }
+                }
+                require(fields.equals(Set.of("dealer","vault","recovery","openingDealer","openingVault",
                         "openingRecovery","confirmations","feeRate","minOutput","exposureBps")),
                         "Missing side fields");
                 for (String field:List.of("openingDealer","openingVault","openingRecovery","confirmations","feeRate",
