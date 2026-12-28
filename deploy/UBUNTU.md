@@ -209,7 +209,7 @@ running the `SWAP_HALL@No1_NrC7` component. It needs FC-JDK with external compon
 | `swap_hall.history` (`sid`, `after`, `limit`) | anyone | per KB |
 | `swap_hall.status`, `swap_hall.deliver` | the hall's registered dealers | free |
 
-Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
+The free reads (`health`, `dealers`, `payment`) answer each peer at most 60 times a minute and all peers together at most 600 times, then 429; the dealers' calls are not limited. Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
 learns from the pinned upstream `fapi.cid.cash`. The dealer phone's `swaphall.delivery` and
 `swaphall.status` services keep working on the same port. Wallets find the hall as a FAPI service
 only once its publication declares one (FBSP2V4, not yet published).

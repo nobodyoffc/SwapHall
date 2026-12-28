@@ -31,14 +31,27 @@ import static org.freecash.swaphall.Model.*;
 final class SwapComponent implements FapiComponent {
     static final String TYPE = "SWAP_HALL@No1_NrC7";
     static final Set<String> FREE = Set.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.status", "swap_hall.deliver");
+    /** The free reads anyone may make, rate-limited because nothing pays for them (FBSP2V4). */
+    static final Set<String> LIMITED = Set.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment");
+    static final int PER_PEER_PER_MINUTE = 60, ALL_PER_MINUTE = 600;
 
     private final HallHttp reads;
     private final FudpDelivery.Handler deliver;
     private final BooleanSupplier serving;
     private final Map<String, String> dealers = new HashMap<>();
     private String hallFid;
+    private final java.util.function.LongSupplier millis;
+    private long minute = -1;
+    private int all;
+    private final Map<String, Integer> perPeer = new HashMap<>();
 
     SwapComponent(Config config, HallHttp reads, FudpDelivery.Handler deliver, BooleanSupplier serving) {
+        this(config, reads, deliver, serving, System::currentTimeMillis);
+    }
+
+    SwapComponent(Config config, HallHttp reads, FudpDelivery.Handler deliver, BooleanSupplier serving,
+                  java.util.function.LongSupplier millis) {
+        this.millis = millis;
         this.reads = reads;
         this.deliver = deliver;
         this.serving = serving;
@@ -59,6 +72,8 @@ final class SwapComponent implements FapiComponent {
 
     @Override public FapiResponse handleRequest(FapiRequest request, String peerId) {
         String id = request.getId();
+        if (LIMITED.contains(request.getApi()) && !admit(peerId))
+            return FapiResponse.error(id, FapiCode.TOO_MANY_REQUESTS, "Busy: try again in a minute");
         try {
             JsonObject p = params(request);
             HallHttp.Response r = switch (request.getApi()) {
@@ -105,6 +120,17 @@ final class SwapComponent implements FapiComponent {
         } catch (Exception e) {
             return FapiResponse.error(id, FapiCode.INTERNAL_ERROR, "Request failed");
         }
+    }
+
+    /** One free read for this peer in the current minute, within its own and the hall's budget. */
+    private synchronized boolean admit(String peerId) {
+        long now = millis.getAsLong() / 60_000;
+        if (now != minute) { minute = now; all = 0; perPeer.clear(); }
+        int mine = perPeer.getOrDefault(peerId, 0);
+        if (mine >= PER_PEER_PER_MINUTE || all >= ALL_PER_MINUTE) return false;
+        perPeer.put(peerId, mine + 1);
+        all++;
+        return true;
     }
 
     private static JsonObject params(FapiRequest request) {
