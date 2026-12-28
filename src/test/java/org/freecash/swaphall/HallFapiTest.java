@@ -34,6 +34,7 @@ class HallFapiTest {
         return new FapiClient(node, hall.fid(), sid);
     }
     private final List<FudpNode> nodes = new CopyOnWriteArrayList<>();
+    private FudpNode dealerNode() { return nodes.get(nodes.size() - 1); }
 
     @Test void walletsReadForFreeOrAtTheHallsPriceAndOnlyDealersDeliver() throws Exception {
         byte[] hallKey = key(), dealerKey = key(), walletKey = key();
@@ -75,6 +76,17 @@ class HallFapiTest {
                 assertNotEquals(FapiCode.PAYMENT_REQUIRED, unknown.getCode(), unknown.getMessage());
                 assertTrue(seen.isEmpty());
 
+                // A wallet that knows only the address learns the hall's SID and key from its pong.
+                var probe = new FudpNode(key(), new NodeConfig().setPort(0).setDataDir(dir.resolve("probe").toString())
+                        .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(8000));
+                probe.start();
+                nodes.add(probe);
+                FapiClient found = FapiClient.bootstrapFromUrl(probe, "fudp://127.0.0.1:" + port, null, 4500, 4500);
+                assertNotNull(found, "the hall advertises its service");
+                assertEquals(hall.fid(), found.getServicePeerId());
+                assertEquals(sid, found.getServiceSid());
+                assertEquals(FapiCode.SUCCESS, found.simple("swap_hall.health").getCode());
+
                 FapiClient dealer = client(dealerKey, "dealer", hall, hallKey, port, sid);
                 FapiResponse status = dealer.simple("swap_hall.status");
                 assertEquals(FapiCode.SUCCESS, status.getCode(), status.getMessage());
@@ -85,7 +97,7 @@ class HallFapiTest {
                 assertEquals(List.of(RelayTest.PILOT + " {\"order\":\"x\"}"), seen);
 
                 // The phone's older service still reaches the same check on the same node and key.
-                ResponseMessage legacy = nodes.get(1).request(hall.fid(), FudpDelivery.SERVICE, "{\"order\":\"y\"}".getBytes(UTF_8))
+                ResponseMessage legacy = dealerNode().request(hall.fid(), FudpDelivery.SERVICE, "{\"order\":\"y\"}".getBytes(UTF_8))
                         .get(15, TimeUnit.SECONDS);
                 assertEquals(ResponseMessage.STATUS_SUCCESS, legacy.getStatusCode());
                 assertEquals(2, seen.size());

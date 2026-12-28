@@ -49,8 +49,11 @@ final class HallFapi implements AutoCloseable {
         require(hallKey.length == 32, "Invalid hall key");
         require(pricePerKB != null && pricePerKB.matches("0|0?\\.[0-9]{1,8}|[1-9][0-9]*(\\.[0-9]{1,8})?"), "Invalid price per KB");
         Files.createDirectories(dataDir);
+        // A FAPI client learns the service from the node's pong, as on any FAPI server (FAPI5).
+        var advertiser = new java.util.concurrent.atomic.AtomicReference<FapiServer>();
         node = new FudpNode(hallKey, new NodeConfig().setPort(port).setDataDir(dataDir.resolve("fudp").toString())
-                .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(30_000));
+                .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(30_000)
+                .setPongDataProvider(peer -> advertiser.get() == null ? new byte[0] : advertiser.get().buildAdvertiseData(peer)));
         String hallFid = node.getLocalFid();
         FapiClient upstream = null;
         if (upstreamUrl != null) {
@@ -60,6 +63,9 @@ final class HallFapi implements AutoCloseable {
 
         Service service = new Service();
         service.setId(config.hallId());
+        service.setStdName("SwapHall");
+        service.setType("FAPI@No1_NrC7");
+        service.setDealerPubkey(java.util.HexFormat.of().formatHex(core.crypto.KeyTools.prikeyToPubkey(hallKey)));
         service.setDealer(hallFid);                    // recharges are paid to the hall's FID
         service.setComponents(List.of(SwapComponent.TYPE));
         service.setPricePerKB(pricePerKB);
@@ -68,6 +74,7 @@ final class HallFapi implements AutoCloseable {
         server.setFudpNode(node);
         server.initialize();
         server.registerComponent(new SwapComponent(config, reads, deliver, serving));
+        advertiser.set(server);
         node.setEventListener(server);
     }
 
