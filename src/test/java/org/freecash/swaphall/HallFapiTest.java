@@ -65,8 +65,10 @@ class HallFapiTest {
 
                 assertEquals(403, wallet.operation("swap.status", Map.of()).getCode());
                 assertEquals(403, wallet.operation("swap.deliver", Map.of("order", "x")).getCode());
-                // Priced calls are paid before they are read, so even a malformed one asks for payment first.
-                assertEquals(FapiCode.PAYMENT_REQUIRED, wallet.operation("swap.payment", Map.of("network", "ETH", "txid", "00")).getCode());
+                // A payment lookup is free: a malformed one is refused, an unknown one is not found.
+                assertEquals(400, wallet.operation("swap.payment", Map.of("network", "ETH", "txid", "00")).getCode());
+                FapiResponse unknown = wallet.operation("swap.payment", Map.of("network", "FCH", "txid", "ab".repeat(32)));
+                assertNotEquals(FapiCode.PAYMENT_REQUIRED, unknown.getCode(), unknown.getMessage());
                 assertTrue(seen.isEmpty());
 
                 FapiClient dealer = client(dealerKey, "dealer", hall, hallKey, port, sid);

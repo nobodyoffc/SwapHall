@@ -22,14 +22,15 @@ import static org.freecash.swaphall.Model.*;
 
 /**
  * The hall as a FAPI component, SWAP@No1_NrC7. Wallets reach it with the FAPI clients they have:
- * {@code swap.health} and {@code swap.dealers} for everyone and free; {@code swap.payment} and
- * {@code swap.history} for everyone at the hall's price; {@code swap.status} and
+ * {@code swap.health}, {@code swap.dealers} and {@code swap.payment} for everyone and free, so a
+ * customer can check their own payment without a balance; {@code swap.history} for everyone at the
+ * hall's price; {@code swap.status} and
  * {@code swap.deliver} for the hall's registered dealers only, free. The reads are the same as the
  * HTTP API's; a delivery goes through the same check as the HTTP relay.
  */
 final class SwapComponent implements FapiComponent {
     static final String TYPE = "SWAP@No1_NrC7";
-    static final Set<String> FREE = Set.of("swap.health", "swap.dealers", "swap.status", "swap.deliver");
+    static final Set<String> FREE = Set.of("swap.health", "swap.dealers", "swap.payment", "swap.status", "swap.deliver");
 
     private final HallHttp reads;
     private final FudpDelivery.Handler deliver;

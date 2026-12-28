@@ -227,8 +227,8 @@ running the `SWAP@No1_NrC7` component. It needs FC-JDK with external components 
 
 | Call | Who | Price |
 |---|---|---|
-| `swap.health`, `swap.dealers` | anyone | free |
-| `swap.payment` (`network`, `txid`), `swap.history` (`sid`, `after`, `limit`) | anyone | per KB |
+| `swap.health`, `swap.dealers`, `swap.payment` (`network`, `txid`) | anyone | free |
+| `swap.history` (`sid`, `after`, `limit`) | anyone | per KB |
 | `swap.status`, `swap.deliver` | the hall's registered dealers | free |
 
 Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
