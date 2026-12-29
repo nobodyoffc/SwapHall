@@ -29,8 +29,10 @@ final class Setup {
     private Setup() {}
     /** FBSP1V3, the dealer rules this hall checks. A service may list later versions beside it. */
     static final String DEALER_DID="0f7de57eea08886f0b5e008158b6045b688e44876e8f189ee9f07ab71aead414";
-    /** The dealer rules a pair needs. DOGE needs FBSP1V5, which is a draft: null until it is published and frozen. */
-    static String dealerDid(Network quote) { return quote==Network.BCH?DEALER_DID:null; }
+    /** FBSP1V5: the first dealer rules that include FCH/DOGE. */
+    static final String DEALER_V5_DID="585e623e2d3e00aa53bdb94ee409ae6281879bc08a5530e615b177946c9680d0";
+    /** The dealer rules a pair needs. */
+    static String dealerDid(Network quote) { return quote==Network.BCH?DEALER_DID:DEALER_V5_DID; }
     /** How far behind the lower tip a new hall starts: each chain's own reorganization protection. */
     static final int FCH_MARGIN=30, BCH_MARGIN=10, DOGE_MARGIN=120;
     static int margin(Network n) { return switch (n) { case FCH -> FCH_MARGIN; case BCH -> BCH_MARGIN; case DOGE -> DOGE_MARGIN; }; }
@@ -256,7 +258,6 @@ final class Setup {
             require(quotes.size()==1,"Set up one pair at a time: these dealers have different pairs");
             Network quote=quotes.iterator().next();
             String did=dealerDid(quote);
-            require(did!=null,"FCH/"+quote+" needs FBSP1V5, which isn't published yet");
             Path file=dir.resolve("hall.json");
             if (first!=null && first!=quote) file=dir.resolve("hall-"+quote.key()+".json");
             require(!Files.exists(file),file+" exists already. This command never replaces a hall's configuration");
@@ -290,7 +291,7 @@ final class Setup {
                     var result=RegistrationCheck.compare(d,did,records.get(i).get(sid),master);
                     require(result==RegistrationCheck.Result.CURRENT_FIELDS_MATCH,
                             "Dealer "+sid+" is not ready for this hall: "+result+" on "+SERVERS.get(i)
-                            +". It must be active, follow FBSP1V3, list this hall in services and have its owner as master");
+                            +". It must be active, follow "+(quote==Network.BCH?"FBSP1V3":"FBSP1V5")+", list this hall in services and have its owner as master");
                 }
                 dealers.add(d);
             }

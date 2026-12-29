@@ -1,6 +1,6 @@
 # Run your own SwapHall on Ubuntu
 
-A hall watches the FCH and BCH chains for the swap dealers you admit. It shows wallets their reserves, orders and payments, and relays the payouts the dealers sign. It never holds customer money and never signs a transaction.
+A hall watches the FCH and BCH chains, and DOGE if you add it, for the swap dealers you admit. It shows wallets their reserves, orders and payments, and relays the payouts the dealers sign. It never holds customer money and never signs a transaction.
 
 These steps take you from an empty server to a serving hall. Commands with `sudo` need an administrator; run everything else as one ordinary user. Never run the hall as root.
 
@@ -160,6 +160,17 @@ systemctl --user start swaphall-monitor
 ```
 
 Name every dealer the hall should serve, not only the new one. Do the same when a dealer changes its fees or limits. The hall's payment history then starts at the new blocks; the old record stays in the folder. A dealer that replaced its **key** needs [another procedure](REFERENCE.md#dealer-key-change).
+
+### Serve FCH/DOGE too
+
+One hall can serve FCH/DOGE beside FCH/BCH, under the same key and address. Each pair keeps its own record, so a frozen pair doesn't stop the other. The dealer's service must name FBSP1V5.
+
+1. Allow outbound TCP 20060 and 50022: the two DOGE operators. To use others, set `DOGE_ELECTRUM_SERVERS=host:port;host:port` in `config/monitor.env`, one operator on each side of the semicolon.
+2. Prepare it: `java -jar swaphall.jar --setup config HALL_SID DOGE_DEALER_SID`. It writes `config/hall-doge.json` and leaves `hall.json` alone. The balances shown are 30 FCH and 120 DOGE blocks old.
+3. Restart the hall, and check both pairs in its log.
+4. Then publish an update of your hall's service that adds the ID of [FBSP2V5](../protocols/README.md) to `protocolDids`, and `"pairs":["FCH/BCH","FCH/DOGE"]` to `params`. Send the whole record: an update replaces it.
+
+If one DOGE operator is down, the pair waits until it is back.
 
 ### Update the hall
 

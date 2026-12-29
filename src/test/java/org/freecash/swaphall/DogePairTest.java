@@ -520,7 +520,7 @@ class DogePairTest {
         return JSON.toJson(r.getData());
     }
 
-    @Test void setupReadsADogeBalanceAndWaitsForThePublishedRules() throws Exception {
+    @Test void setupReadsADogeBalanceAndPinsThePublishedRules() throws Exception {
         Chain c=chain();
         try (var one=new Operator(c);var two=new Operator(c);var a=one.open();var b=two.open()) {
             assertEquals(5000*DOGE,Setup.dogeBalance(a,b,doge(VAULT),FIRST+1));
@@ -528,7 +528,11 @@ class DogePairTest {
             two.hidden.add(id(funding()));
             assertThrows(IllegalArgumentException.class,()->Setup.dogeBalance(a,b,doge(VAULT),FIRST+1));
         }
-        assertNull(Setup.dealerDid(Network.DOGE),"set only once FBSP1V5 is published and frozen");
+        for (var e:Map.of(Network.BCH,"FBSP1V3_SwapDealer.md",Network.DOGE,"FBSP1V5_SwapDealer.md").entrySet()) {
+            var sha=java.security.MessageDigest.getInstance("SHA-256");
+            byte[] file=java.nio.file.Files.readAllBytes(java.nio.file.Path.of("protocols",e.getValue()));
+            assertEquals(HexFormat.of().formatHex(sha.digest(sha.digest(file))),Setup.dealerDid(e.getKey()),"the document in this repository");
+        }
         assertEquals(DogeHistory.DEFAULT,DogeHistory.operators(null));
         var own=DogeHistory.operators("a.example:1,b.example:2;c.example:3");
         assertEquals(List.of(List.of("a.example:1","b.example:2"),List.of("c.example:3")),own.stream().map(DogeHistory.Operator::servers).toList());
