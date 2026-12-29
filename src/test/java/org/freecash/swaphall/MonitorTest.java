@@ -212,17 +212,137 @@ class MonitorTest {
         assertThrows(IllegalArgumentException.class,()->Monitor.readSettings(dir));
     }
 
-    @Test void conflictPersistsWithoutPolling() throws Exception {
-        try (var db=ledger();var s=store();var m=new Monitor(watch,s,db,clock)) {
-            assertEquals("FROZEN",m.poll((n,a,w,t)->{throw new Conflict();}).state());
-            assertEquals(Coverage.FORK,db.status().coverage());
+    @Test void conflictPausesThenPersistsWithoutPolling() throws Exception {
+        for (int round=1;round<=Monitor.CONFLICT_ROUNDS;round++) {
+            // The count survives a restart, and an outage in between does not reset it.
+            try (var db=ledger();var s=store();var m=new Monitor(watch,s,db,clock)) {
+                if (round==3) {
+                    assertEquals("PAUSED",m.poll((n,a,w,t)->{throw new java.io.IOException("down");}).state());
+                    time+=1800;
+                }
+                var h=m.poll((n,a,w,t)->{throw new Conflict();});
+                assertEquals(round<Monitor.CONFLICT_ROUNDS?"PAUSED":"FROZEN",h.state());
+                assertFalse(h.serving());
+                assertEquals(round,h.totals().conflictRounds());
+                assertEquals(round<Monitor.CONFLICT_ROUNDS?Coverage.INCOMPLETE:Coverage.FORK,db.status().coverage());
+            }
+            time+=1800;
         }
         time+=9000;
         try (var db=ledger();var s=store();var m=new Monitor(watch,s,db,clock)) {
             assertEquals("FROZEN",m.poll((n,a,w,t)->{throw new AssertionError();}).state());
-            assertEquals(1,s.totals().conflicts());
+            assertEquals(Monitor.CONFLICT_ROUNDS,s.totals().conflicts());
         }
         assertThrows(IllegalArgumentException.class,()->new MonitorStore(dir.resolve("stats.db"),"changed"));
+    }
+
+    /** Two providers' chains above the fixture's cutoffs, read as the live monitor reads them. */
+    private final class Chains implements Monitor.Fetch {
+        final Map<Network,Window> tail=new EnumMap<>(Network.class);
+        List<Head> other;
+        int lookups;
+        @Override public Chain read(Network n,Head after,Set<String> w,Trace t) throws Exception {
+            var c=LedgerTest.config();
+            Window first=capture(n,c.start().get(n),w,t).window();
+            List<Frame> all=new ArrayList<>(first.frames());
+            if (tail.containsKey(n)) all.addAll(tail.get(n).frames());
+            Head common=all.get(all.size()-1).block();
+            t.common=common;
+            t.gap=0L;
+            return range(after,common,50,1,(from,end)->new Window(from,common,
+                    all.stream().filter(f->f.block().height()>from.height()).toList()));
+        }
+        @Override public List<Head> heads(Network n,long from,long to) throws Exception {
+            lookups++;
+            var c=LedgerTest.config();
+            List<Head> all=new ArrayList<>(List.of(c.start().get(n)));
+            (n==Network.FCH?LedgerTest.fch(c):LedgerTest.bch(c)).read(c.start().get(n),c.watches(n).keySet())
+                    .frames().forEach(f->all.add(f.block()));
+            if (tail.containsKey(n)) tail.get(n).frames().forEach(f->all.add(f.block()));
+            var mine=all.stream().filter(h->h.height()>=from && h.height()<=to).toList();
+            return other==null?mine:agreed(mine,other);
+        }
+    }
+
+    private static Window joined(Window a,Window b) {
+        List<Frame> frames=new ArrayList<>(a.frames());
+        frames.addAll(b.frames());
+        return new Window(a.anchor(),b.tip(),frames);
+    }
+
+    // 2026-12-28: both FAPI servers replaced FCH block 3,586,681, first reporting one block less.
+    @Test void aReplacedTipIsFollowedWithoutTheOperator() throws Exception {
+        for (Network n:Network.values()) {
+            var chains=new Chains();
+            Path at=Files.createDirectories(dir.resolve(n.name()));
+            try (var db=new Ledger(at.resolve("l.db"),LedgerTest.config(),true);
+                 var s=new MonitorStore(at.resolve("s.db"),"t");var m=new Monitor(watch,s,db,clock)) {
+                assertEquals("CURRENT",m.poll(chains).state());
+                var settled=LedgerTest.branch(db.status().tips().get(n),5,"shared");
+                chains.tail.put(n,settled);
+                time+=60;
+                assertEquals("CURRENT",m.poll(chains).state());
+                Head shared=settled.tip();
+                String sid=db.config().dealers().get(0).sid();
+                var entries=db.page(sid,0,100,false).entries();
+                chains.tail.put(n,joined(settled,LedgerTest.branch(shared,1,"lost")));
+                time+=60;
+                assertEquals("CURRENT",m.poll(chains).state());
+
+                chains.tail.put(n,settled);
+                time+=60;
+                var h=m.poll(chains);
+                assertEquals("PAUSED",h.state());
+                assertEquals("BEHIND_CHECKPOINT",h.latest().getAsJsonObject(n.name().toLowerCase()).get("issue").getAsString());
+                assertEquals(0,chains.lookups);
+
+                var won=LedgerTest.branch(shared,3,"won");
+                chains.tail.put(n,joined(settled,won));
+                time=h.totals().retryAfter();
+                h=m.poll(chains);
+                assertEquals("PAUSED",h.state());
+                assertFalse(h.serving());
+                var trace=h.latest().getAsJsonObject(n.name().toLowerCase());
+                assertEquals("REORGANIZED",trace.get("issue").getAsString());
+                assertEquals(1,trace.getAsJsonObject("rolledBack").getAsJsonArray("removed").size());
+                assertEquals(shared,db.status().tips().get(n));
+
+                time=h.totals().retryAfter();
+                h=m.poll(chains);
+                assertEquals("CURRENT",h.state());
+                assertTrue(h.serving());
+                assertEquals(won.tip(),db.status().tips().get(n));
+                assertEquals(entries,db.page(sid,0,100,false).entries());
+                assertEquals(0,h.totals().conflicts());
+                assertEquals(1,chains.lookups);
+            }
+        }
+    }
+
+    @Test void onlyAnAgreedShortReplacementIsFollowed() throws Exception {
+        var chains=new Chains();
+        try (var db=ledger();var s=store();var m=new Monitor(watch,s,db,clock)) {
+            m.poll(chains);
+            Head shared=db.status().tips().fch();
+            chains.tail.put(Network.FCH,LedgerTest.branch(shared,Monitor.maxRollback(Network.FCH)+1,"lost"));
+            time+=60;
+            assertEquals("CURRENT",m.poll(chains).state());
+            Head checkpoint=db.status().tips().fch();
+            // The other provider still has the old blocks: wait, and keep the ledger as it is.
+            chains.other=List.of(checkpoint);
+            chains.tail.put(Network.FCH,LedgerTest.branch(shared,20,"won"));
+            time+=60;
+            var h=m.poll(chains);
+            assertEquals("PAUSED",h.state());
+            assertEquals("HASH_CONFLICT",h.latest().getAsJsonObject("fch").get("issue").getAsString());
+            assertEquals(checkpoint,db.status().tips().fch());
+            // Both agree, but the shared block is deeper than the limit.
+            chains.other=null;
+            time=h.totals().retryAfter();
+            assertEquals("FROZEN",m.poll(chains).state());
+            assertEquals(checkpoint,db.status().tips().fch());
+            assertEquals(Coverage.FORK,db.status().coverage());
+        }
     }
 
     @Test void incompleteBackfillIsNeverOfferedAsCurrent() throws Exception {

@@ -9,7 +9,14 @@ import static org.freecash.swaphall.Model.*;
 final class MonitorStore implements AutoCloseable {
     private final Connection db;
     record Totals(long rounds,long failures,long conflicts,long disagreements,long lastSuccess,
-                  int consecutiveFailures,long retryAfter,boolean frozen) {}
+                  int consecutiveFailures,long retryAfter,boolean frozen,
+                  /* Rounds in a row with a hash conflict left unsettled. Absent, so 0, in older journals. */
+                  int conflictRounds) {
+        Totals(long rounds,long failures,long conflicts,long disagreements,long lastSuccess,
+               int consecutiveFailures,long retryAfter,boolean frozen) {
+            this(rounds,failures,conflicts,disagreements,lastSuccess,consecutiveFailures,retryAfter,frozen,0);
+        }
+    }
     record Usage(long samples,long requests,long elapsedMs,long failures,long reportedCharge) {}
 
     MonitorStore(Path file,String binding) throws SQLException {

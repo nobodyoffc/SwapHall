@@ -59,7 +59,7 @@ class HistoryTest {
         c.setBirthIndex(output); c.setValue(value); c.setOwner(fid); c.setLockScript(script);
         return c;
     }
-    static final class Peer extends FapiClient {
+    static class Peer extends FapiClient {
         final Block anchorBlock=new Block(), block=new Block();
         final Cash reward=credit(coin,0,0,20), payment=credit(tx,1,0,10), debit=credit(parent,1,2,11);
         boolean missingSpend;
@@ -261,6 +261,29 @@ class HistoryTest {
         assertEquals(0,replies.backup);
         replies.prev.getAsJsonArray("vout").get(1).getAsJsonObject().addProperty("value",0.00000012);
         assertThrows(IllegalArgumentException.class,()->new BchHistory(replies,41).read(anchor,Set.of(bch)));
+    }
+
+    @Test void replacedBlocksAreNamedByBothSourcesOrNotAtAll() throws Exception {
+        Head block=new Head(41,hash);
+        var replies=new BchReplies();
+        for (String first:List.of(BOOK,NODE,ELECTRUM))
+            assertEquals(List.of(block),MonitorSources.bchHeads(first,replies,replies,41,41));
+        assertEquals(0,replies.backup);
+        // No stand-in: with one source down the reorganization waits.
+        for (String lost:List.of(BOOK,ACTOR)) {
+            replies.offline=lost;
+            assertThrows(IllegalArgumentException.class,()->MonitorSources.bchHeads(BOOK,replies,replies,41,41));
+        }
+        var peer=new Peer("one") {
+            @Override public FapiResponse query(String api,Fcdsl q) {
+                return FapiResponse.success("r",List.of(this.block),1L,1L,null);
+            }
+        };
+        assertEquals(List.of(block),FchHistory.heads(peer,41,41));
+        assertThrows(IllegalArgumentException.class,()->FchHistory.heads(peer,40,41));
+        peer.block.setNonce(3L);
+        assertThrows(IllegalArgumentException.class,()->FchHistory.heads(peer,41,41));
+        assertThrows(MonitorSources.Conflict.class,()->MonitorSources.agreed(List.of(block),List.of(anchor)));
     }
 
     @Test void ownNodeAndActorForthAgreeWithoutBlockchair() throws Exception {

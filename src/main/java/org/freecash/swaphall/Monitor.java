@@ -30,7 +30,20 @@ final class Monitor implements AutoCloseable {
                  Status checkpoint,long retryAfter) {}
     record Health(String mode,boolean tradingEnabled,boolean readOnly,boolean serving,
                   String state,JsonObject latest,Totals totals,Map<String,Usage> providers) {}
-    interface Fetch { Chain read(Network network,Head after,Set<String> watches,Trace trace) throws Exception; }
+    interface Fetch {
+        Chain read(Network network,Head after,Set<String> watches,Trace trace) throws Exception;
+        /** The blocks from..to both sources now agree on, to settle a hash conflict. */
+        default List<Head> heads(Network network,long from,long to) throws Exception {
+            throw new java.io.IOException("No block lookup");
+        }
+    }
+    /** The deepest reorganization followed without the operator: about ten minutes of FCH, half an hour of BCH. */
+    static int maxRollback(Network n) { return n==Network.FCH?10:3; }
+    /**
+     * Two sources can name different blocks for a while during a reorganization. The monitor serves
+     * nothing meanwhile and freezes at the sixth such round in a row, about an hour with the retry delays.
+     */
+    static final int CONFLICT_ROUNDS=6;
     private final Settings settings;
     private final MonitorStore store;
     private final Ledger ledger;
@@ -65,6 +78,43 @@ final class Monitor implements AutoCloseable {
                 ? new Health(h.mode(),false,true,false,"STALE",h.latest(),h.totals(),h.providers()):h;
     }
     long now() { return clock.instant().getEpochSecond(); }
+
+    /** The providers. A conflict is settled over new connections, apart from the round's request limits. */
+    final Fetch live=new Fetch() {
+        @Override public Chain read(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
+            return live(network,after,watches,trace);
+        }
+        @Override public List<Head> heads(Network network,long from,long to) throws Exception {
+            if (network==Network.FCH) return fchHeads(from,to);
+            var node=BchNode.fromEnvironment(10);
+            var actor=new BchCheck.Http(0,8,0);
+            if (node!=null) return bchHeads(BchCheck.NODE,node,actor,from,to);
+            try (var electrum=BchElectrum.fromEnvironment(10)) {
+                if (electrum!=null) return bchHeads(BchCheck.ELECTRUM,electrum,actor,from,to);
+            }
+            return bchHeads(BchCheck.BOOK,new BchCheck.Http(48,0,0),actor,from,to);
+        }
+    };
+
+    /**
+     * After a hash conflict, asks both sources for the recent blocks and follows a short reorganization
+     * that touched no payment. Returns true if only the operator can settle it.
+     */
+    private boolean settle(Fetch sources,Network n,Tips start,Trace trace) throws SQLException {
+        if (ledger==null || !"HASH_CONFLICT".equals(trace.issue)) return false;
+        Head tip=start.get(n);
+        List<Head> now;
+        try {
+            now=sources.heads(n,Math.max(ledger.config().start().get(n).height(),tip.height()-maxRollback(n)),tip.height());
+        } catch (Exception e) {
+            return false; // The sources differ or one is down: the conflict stands and the round pauses.
+        }
+        try {
+            trace.rolledBack=ledger.rollback(n,now);
+            if (trace.rolledBack!=null) trace.issue="REORGANIZED";
+            return false;
+        } catch (Fork e) { return true; }
+    }
 
     private Chain live(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
         if (network==Network.FCH) return fch(pool,after,watches,trace);
@@ -121,10 +171,14 @@ final class Monitor implements AutoCloseable {
             bch=new Chain(at,new Window(at,at,List.of()));
         }
         if (stopping) return health();
-        boolean freeze="HASH_CONFLICT".equals(left.issue) || "HASH_CONFLICT".equals(right.issue);
         String result;
         // Suppress the mobile feed while a new checkpoint is being published.
         if (ledger!=null) health=new Health("WATCH",false,true,false,"COMMITTING",health.latest(),previous,health.providers());
+        boolean freeze=settle(sources,Network.FCH,start,left) | settle(sources,Network.BCH,start,right);
+        boolean conflict="HASH_CONFLICT".equals(left.issue) || "HASH_CONFLICT".equals(right.issue);
+        boolean ok=fch!=null && bch!=null;
+        int conflicts=conflict?previous.conflictRounds()+1:ok?0:previous.conflictRounds();
+        freeze|=conflicts>=CONFLICT_ROUNDS;
         if (bch==null) bchCurrent=false;
         if (fch==null || bch==null) {
             if (ledger!=null) ledger.fail(freeze);
@@ -145,13 +199,13 @@ final class Monitor implements AutoCloseable {
                 result="FROZEN";
             }
         }
-        boolean ok=!freeze && fch!=null && bch!=null;
+        ok&=!freeze;
         int failed=ok?0:previous.consecutiveFailures()+1;
-        boolean disagree=freeze || left.gap!=null && left.gap>0 || right.gap!=null && right.gap>0;
+        boolean disagree=freeze || conflict || left.gap!=null && left.gap>0 || right.gap!=null && right.gap>0;
         long finished=now();
         var totals=new Totals(previous.rounds()+1,previous.failures()+(ok?0:1),
-                previous.conflicts()+(freeze?1:0),previous.disagreements()+(disagree?1:0),
-                ok?finished:previous.lastSuccess(),failed,freeze?0:finished+delay(settings.intervalSeconds(),failed),freeze);
+                previous.conflicts()+(freeze || conflict?1:0),previous.disagreements()+(disagree?1:0),
+                ok?finished:previous.lastSuccess(),failed,freeze?0:finished+delay(settings.intervalSeconds(),failed),freeze,conflicts);
         var record=new Round(started,finished,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-nanos),
                 result,left,right,ledger==null?null:ledger.status(),totals.retryAfter());
         store.save(totals,record);
@@ -237,7 +291,7 @@ final class Monitor implements AutoCloseable {
                  var db=watch==null?null:new Ledger(ledgerPath,watch,true);
                  var monitor=new Monitor(settings,store,db,Clock.systemUTC())) {
                 if (once) {
-                    var status=monitor.poll(monitor::live);
+                    var status=monitor.poll(monitor.live);
                     System.out.println(JSON.toJson(status));
                     success=Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP").contains(status.state());
                 } else monitor.loop(tokens,data);
@@ -298,7 +352,7 @@ final class Monitor implements AutoCloseable {
             http.start();
             System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
             while (!stopping) {
-                var status=poll(this::live);
+                var status=poll(live);
                 System.out.println(JSON.toJson(status));
                 if (status.state().equals("FROZEN")) { shutdown.await(); break; }
                 long wait=Math.max(1,status.totals().retryAfter()-now());

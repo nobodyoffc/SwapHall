@@ -198,6 +198,135 @@ class LedgerTest {
         }
     }
 
+    /** Empty blocks after {@code from}, hashed from a branch name. */
+    static Window branch(Head from, int count, String name) {
+        List<Frame> frames = new ArrayList<>();
+        Head at = from;
+        for (int i=1; i<=count; i++) {
+            Head next = new Head(at.height()+1,digest(name+(at.height()+1)));
+            frames.add(new Frame(next,at.hash(),5000+next.height(),List.of()));
+            at = next;
+        }
+        return new Window(from,at,frames);
+    }
+    /** The fixture scanned, then enough empty blocks that nothing in it is still confirming. */
+    static Tips settled(Ledger db) throws Exception {
+        Tips t = scan(db).tips();
+        db.commit(t,branch(t.fch(),5,"shared"),branch(t.bch(),5,"shared"));
+        t = db.status().tips();
+        db.commit(t,branch(t.fch(),1,"last"),branch(t.bch(),1,"last"));
+        return db.status().tips();
+    }
+    static Window quiet(Head at) { return new Window(at,at,List.of()); }
+    static List<Head> heads(Head shared, Window after) {
+        List<Head> out = new ArrayList<>(List.of(shared));
+        after.frames().forEach(f -> out.add(f.block()));
+        return out;
+    }
+
+    @Test void shortReorganizationWithoutPaymentsIsFollowedAndRecorded() throws Exception {
+        Config c = config();
+        String sid = c.dealers().get(0).sid();
+        Path file = dir.resolve("db");
+        Head shared;
+        Window lost, won;
+        List<Entry> entries;
+        List<Listing> listings;
+        try (Ledger db = new Ledger(file,c)) {
+            Tips scanned = settled(db);
+            shared = scanned.fch();
+            entries = db.page(sid,0,100,false).entries();
+            listings = db.listings();
+            lost = branch(shared,2,"lost");
+            won = branch(shared,2,"won");
+            db.commit(scanned,lost,quiet(scanned.bch()));
+            // The same blocks again: nothing to undo.
+            assertNull(db.rollback(Network.FCH,heads(shared,lost)));
+            assertEquals(Coverage.COMPLETE,db.status().coverage());
+            var done = db.rollback(Network.FCH,heads(shared,won));
+            assertEquals(shared,done.to());
+            assertEquals(lost.frames().stream().map(Frame::block).toList(),done.removed());
+            assertEquals(scanned,db.status().tips());
+            // Nothing is offered until the replacement blocks are read.
+            assertEquals(Coverage.INCOMPLETE,db.status().coverage());
+            assertThrows(IllegalStateException.class,()->db.page(sid,0,10,true));
+        }
+        try (Ledger db = new Ledger(file,c)) {
+            assertEquals(shared,db.status().tips().fch());
+            db.commit(db.status().tips(),won,quiet(db.status().tips().bch()));
+            assertEquals(won.tip(),db.status().tips().fch());
+            assertEquals(entries,db.page(sid,0,100,false).entries());
+            assertEquals(listings,db.listings());
+        }
+        try (var sql = java.sql.DriverManager.getConnection("jdbc:sqlite:"+file); var s = sql.createStatement();
+             var r = s.executeQuery("SELECT body FROM rollbacks")) {
+            assertTrue(r.next());
+            assertEquals(2,JSON.fromJson(r.getString(1),Ledger.Rollback.class).removed().size());
+            assertFalse(r.next());
+        }
+    }
+
+    @Test void reorganizationTouchingAPaymentOrTooDeepChangesNothing() throws Exception {
+        Config c = config();
+        String sid = c.dealers().get(0).sid();
+        try (Ledger db = new Ledger(dir.resolve("db"),c)) {
+            Tips scanned = scan(db).tips();
+            List<Entry> entries = db.page(sid,0,100,false).entries();
+            // The cutoff itself: its blocks hold payments and its round published events.
+            for (Network n : Network.values()) {
+                Head tip = scanned.get(n), below = n == Network.FCH ? c.start().fch() : c.start().bch();
+                int count = (int)(tip.height()-below.height());
+                assertThrows(Fork.class,()->db.rollback(n,heads(below,branch(below,count,"other"))));
+            }
+            // Not one of the blocks given is ours.
+            Window lost = branch(scanned.fch(),2,"lost");
+            db.commit(scanned,lost,quiet(scanned.bch()));
+            // The transfer still confirming at the first cutoff was published by the replaced blocks.
+            assertTrue(db.page(sid,0,100,false).entries().size() > entries.size());
+            assertThrows(Fork.class,()->db.rollback(Network.FCH,heads(scanned.fch(),branch(scanned.fch(),2,"won"))));
+            List<Head> other = heads(scanned.fch(),branch(scanned.fch(),2,"won"));
+            assertThrows(Fork.class,()->db.rollback(Network.FCH,other.subList(1,3)));
+            // A range with a gap, or one ending at another height, proves nothing.
+            assertThrows(IllegalArgumentException.class,()->db.rollback(Network.FCH,List.of(other.get(0),other.get(2))));
+            assertThrows(IllegalArgumentException.class,()->db.rollback(Network.FCH,other.subList(0,2)));
+
+            // A payment still confirming in a replaced block.
+            Side side = c.dealers().get(0).fch();
+            Head next = new Head(lost.tip().height()+1,digest("paid"));
+            Movement pay = new Movement(digest("payment"),1,List.of(),List.of(new Leg(0,side.dealer(),1_000_000L)));
+            Tips before = db.status().tips();
+            db.commit(before,new Window(before.fch(),next,List.of(new Frame(next,before.fch().hash(),9000,List.of(pay)))),
+                    quiet(before.bch()));
+            Tips paid = db.status().tips();
+            assertThrows(Fork.class,()->db.rollback(Network.FCH,List.of(before.fch(),new Head(next.height(),digest("x")))));
+            assertEquals(paid,db.status().tips());
+            assertEquals(Coverage.COMPLETE,db.status().coverage());
+            assertEquals(1,db.payments(Network.FCH,digest("payment")).size());
+            assertEquals(entries,db.page(sid,0,100,false).entries().subList(0,entries.size()));
+        }
+    }
+
+    /** A BCH event was published in a round whose FCH cutoff is replaced, though no FCH payment is. */
+    @Test void aPublishedCutoffIsNeverReplaced() throws Exception {
+        Config c = config();
+        try (Ledger db = new Ledger(dir.resolve("db"),c)) {
+            Tips t = settled(db);
+            Side side = c.dealers().get(0).bch();
+            Head at = t.bch();
+            List<Frame> frames = new ArrayList<>();
+            for (int i=1; i<=side.confirmations(); i++) {
+                Head next = new Head(at.height()+1,digest("bch"+i));
+                frames.add(new Frame(next,at.hash(),9000+i,i>1 ? List.of() : List.of(new Movement(digest("bchpay"),1,
+                        List.of(),List.of(new Leg(0,side.dealer(),1_000_000L))))));
+                at = next;
+            }
+            Window lost = branch(t.fch(),1,"lost");
+            db.commit(t,lost,new Window(t.bch(),at,frames));
+            assertThrows(Fork.class,()->db.rollback(Network.FCH,heads(t.fch(),branch(t.fch(),1,"won"))));
+            assertEquals(lost.tip(),db.status().tips().fch());
+        }
+    }
+
     @Test void missingFrameAndForkKeepEarlierEvidenceAcrossRestarts() throws Exception {
         Config c = config();
         String sid = c.dealers().get(0).sid();

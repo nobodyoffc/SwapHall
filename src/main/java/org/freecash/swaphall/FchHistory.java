@@ -43,6 +43,20 @@ final class FchHistory implements Source {
         return a.window;
     }
 
+    /** One peer's blocks from..to. Each header must hash to its ID and link to the one before. */
+    static List<Head> heads(FapiClient client,long from,long to) {
+        List<Block> blocks=new FapiSource(()->client,100,null).blocks(client,from,to);
+        require(from<=to && blocks.size()==to-from+1,"Missing FCH headers");
+        List<Head> heads=new ArrayList<>();
+        for (Block b:blocks) {
+            require(b.getHeight()==from+heads.size() && b.getId().equals(BlockProof.header(
+                    b.getVersion(),b.getPreId(),b.getMerkleRoot(),b.getTime(),b.getBits(),b.getNonce()))
+                    && (heads.isEmpty() || heads.get(heads.size()-1).hash().equals(b.getPreId())),"Invalid FCH block");
+            heads.add(new Head(b.getHeight(),b.getId()));
+        }
+        return heads;
+    }
+
     static void validateAddress(String fid) {
         require(fid.matches("F[1-9A-HJ-NP-Za-km-z]{33}")
                 && KeyTools.hash160ToFchAddr(KeyTools.addrToHash160(fid)).equals(fid),"Invalid FID");

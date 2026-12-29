@@ -223,9 +223,10 @@ public final class ProviderReport {
                 backupRounds++;
                 if (ok) acceptedWithBackup++;
             }
+            boolean conflict="HASH_CONFLICT".equals(issue);
             if (!trace.has("gap")) {
                 check(!ok);
-                return false;
+                return conflict;
             }
             long gap=number(trace,"gap");
             check(pair.size()==2 && tips.keySet().containsAll(pair));
@@ -246,7 +247,7 @@ public final class ProviderReport {
                 if (gap==0) exactTips++;
                 else verifiedLag++;
             }
-            return gap>0;
+            return gap>0 || conflict;
         }
     }
 

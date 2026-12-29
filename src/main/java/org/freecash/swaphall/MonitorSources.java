@@ -21,6 +21,8 @@ final class MonitorSources {
         String issue;
         /** FCH records whose block label named another block at that height; proven by Merkle root. */
         Integer staleLabels;
+        /** Blocks a short reorganization replaced, dropped from the ledger in this round. */
+        Ledger.Rollback rolledBack;
     }
     static final class Conflict extends Exception {}
     static final class Lag extends Exception {}
@@ -138,6 +140,33 @@ final class MonitorSources {
             trace.samples.add(a.sample());
             trace.samples.add(b.sample());
         }
+    }
+
+    /** The FCH blocks from..to that both peers report, proven by their header hashes and links. */
+    static List<Head> fchHeads(long from,long to) throws Exception {
+        try (var session=new ReadSession()) {
+            var a=session.connect("fudp://fapi.freecash.org:8500",2);
+            var b=session.connect("fudp://fapi.cid.cash:8500",2);
+            FchHistory.distinct(a,b);
+            return agreed(FchHistory.heads(a,from,to),FchHistory.heads(b,from,to));
+        }
+    }
+    /** The same for BCH: ActorForth's blocks checked against the first source. No stand-in here. */
+    static List<Head> bchHeads(String firstRoot,Get first,Get actor,long from,long to) throws Exception {
+        return BchProviders.verified(firstRoot,url->url.startsWith(ACTOR)?actor.read(url):first.read(url),p->{
+            require(!p.chair(),"A reorganization needs both usual BCH sources");
+            List<Head> heads=new ArrayList<>();
+            for (long h=from;h<=to;h++) {
+                var block=BchHistory.checkedBlock(p,h,Set.of(),new HashMap<>());
+                if (!heads.isEmpty() && !block.previous().equals(heads.get(heads.size()-1).hash())) throw new Conflict();
+                heads.add(block.head());
+            }
+            return heads;
+        });
+    }
+    static List<Head> agreed(List<Head> a,List<Head> b) throws Conflict {
+        if (!a.equals(b)) throw new Conflict();
+        return a;
     }
 
     static Chain bch(ExecutorService pool,Head after,Set<String> watches,Trace trace,

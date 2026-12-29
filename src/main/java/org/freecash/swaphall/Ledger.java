@@ -69,6 +69,7 @@ public final class Ledger implements AutoCloseable {
                   id TEXT PRIMARY KEY,sid TEXT,net TEXT,txid TEXT,eligible INTEGER,body TEXT NOT NULL,
                   seq INTEGER UNIQUE,round INTEGER REFERENCES rounds(n),time INTEGER)
                 """);
+            s.execute("CREATE TABLE IF NOT EXISTS rollbacks(n INTEGER PRIMARY KEY,net TEXT,time INTEGER,body TEXT NOT NULL)");
             s.execute("CREATE INDEX IF NOT EXISTS payment ON events(net,txid)");
             s.execute("CREATE INDEX IF NOT EXISTS feed ON events(sid,seq)");
             s.execute("CREATE INDEX IF NOT EXISTS waiting ON events(net,eligible) WHERE seq IS NULL");
@@ -133,6 +134,57 @@ public final class Ledger implements AutoCloseable {
         } finally {
             db.setAutoCommit(true);
         }
+    }
+
+    /** What a rollback removed: the replaced blocks, oldest first, and the shared block below them. */
+    record Rollback(Network network, Head to, List<Head> removed) {}
+
+    /**
+     * Follows a short reorganization. {@code now} holds the consecutive blocks both sources now report,
+     * ending at the checkpoint's height. Returns null if the checkpoint still stands. Otherwise the
+     * replaced blocks above the last shared one are dropped, and the next scan reads their replacements.
+     * Throws {@link Fork}, changing nothing, when no block given is shared, or when a dropped block holds
+     * a movement of a watched address or was the cutoff of a round that published an event: balances,
+     * payments and their order are never rewritten, so those cases stay with the operator.
+     */
+    synchronized Rollback rollback(Network n, List<Head> now) throws SQLException {
+        Status before = status();
+        require(before.coverage() != Coverage.FORK, "Ledger frozen");
+        Head tip = before.tips().get(n);
+        require(!now.isEmpty() && now.get(now.size()-1).height() == tip.height(), "Wrong rollback range");
+        for (int i=1; i<now.size(); i++)
+            require(now.get(i).height() == now.get(i-1).height()+1, "Rollback range has a gap");
+        if (now.get(now.size()-1).equals(tip)) return null;
+        Head to = null;
+        List<Head> removed = new ArrayList<>();
+        for (int i=now.size()-1; i>=0 && to==null; i--) {
+            Head seen = now.get(i);
+            String ours = one("SELECT hash FROM blocks WHERE net=? AND height=?",n,seen.height());
+            if (ours == null) throw new Fork();
+            if (ours.equals(seen.hash())) to = seen;
+            else removed.add(0,new Head(seen.height(),ours));
+        }
+        if (to == null) throw new Fork();
+        String cutoff = "$.current." + n.name().toLowerCase(Locale.ROOT) + ".height";
+        if (!"0".equals(one("SELECT count(*) FROM movements WHERE net=? AND height>?",n,to.height()))
+                || !"0".equals(one("SELECT count(*) FROM events e JOIN rounds r ON e.round=r.n "
+                        + "WHERE json_extract(r.body,?)>?",cutoff,to.height())))
+            throw new Fork();
+        Rollback done = new Rollback(n,to,List.copyOf(removed));
+        db.setAutoCommit(false);
+        try {
+            write("INSERT INTO rollbacks(net,time,body) VALUES(?,?,?)",n,Instant.now().getEpochSecond(),JSON.toJson(done));
+            for (Head h : removed) write("DELETE FROM blocks WHERE net=? AND height=? AND hash=?",n,h.height(),h.hash());
+            put("tips",JSON.toJson(n == Network.FCH ? new Tips(to,before.tips().bch()) : new Tips(before.tips().fch(),to)));
+            put("coverage",Coverage.INCOMPLETE.name());
+            db.commit();
+        } catch (SQLException | RuntimeException e) {
+            db.rollback();
+            throw e;
+        } finally {
+            db.setAutoCommit(true);
+        }
+        return done;
     }
 
     private void apply(Network n, Window window) throws SQLException {
