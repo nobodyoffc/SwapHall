@@ -53,7 +53,7 @@ With your **owner key**, put this FEIP5 record on the Freecash chain, in one lin
 {"type":"FEIP","sn":"5","ver":"3","name":"Service","data":{"op":"publish","stdName":"YOUR HALL NAME","type":"FAPI@No1_NrC7","components":["SWAP_HALL@No1_NrC7"],"dealer":"DEALER FROM STEP 2","dealerPubkey":"DEALERPUBKEY FROM STEP 2","home":{"api":"fudp://YOUR.SERVER.ADDRESS:8600"},"pricePerKB":"0.00001","params":{"protocolDids":["c2c5c98e1b979d526e0fd4cbcd0d8af13e43c4fde8f4f88f96cf35469e0b8a05","556ee1b94fcbedc3d1f9d11be34ced529710f8987f2eafc19707c07e3426982d"],"feeDestinations":{"FCH":"YOUR FCH ADDRESS","BCH":"bitcoincash:YOUR BCH ADDRESS"}}}}
 ```
 
-The transaction's ID is your hall's **SID**. The two `protocolDids` are the hall protocol, FBSP2V4 and FBSP2V3. `pricePerKB` is your price for the one priced call, in FCH; the calls a swap needs are free.
+The transaction's ID is your hall's **SID**. The two `protocolDids` are [the hall protocol](https://github.com/nobodyoffc/SwapHall/tree/claude/plan-phase0/protocols), FBSP2V4 and FBSP2V3. `pricePerKB` is your price for the one priced call, in FCH; the calls a swap needs are free.
 
 ## 4. Have your dealers join
 
