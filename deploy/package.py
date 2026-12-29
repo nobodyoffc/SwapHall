@@ -39,7 +39,7 @@ def newest(folder):
 
 
 problems = []
-hall_dirty = git(project, "status", "--porcelain", "--", "pom.xml", "src", "deploy", "examples")
+hall_dirty = git(project, "status", "--porcelain", "--", "pom.xml", "src", "deploy", "examples", "LICENSE")
 if hall_dirty:
     problems.append("SwapHall has uncommitted changes:\n" + hall_dirty)
 fcjdk = args.freeverse / "FC-JDK"
@@ -77,7 +77,7 @@ with zipfile.ZipFile(report) as z:
     header = z.read("META-INF/MANIFEST.MF").decode().replace("\r\n ", "")
     assert "Main-Class: org.freecash.swaphall.ProviderReport" in header
     assert header.split("Class-Path: ")[1].splitlines()[0].split() == libs
-files = {"swaphall.jar":main, "swaphall-report.jar":report, "README.md":project/"README.md"}
+files = {"swaphall.jar":main, "swaphall-report.jar":report, "README.md":project/"README.md", "LICENSE":project/"LICENSE"}
 for name in ("install-user.sh","swaphall-monitor.service","UBUNTU.md","REFERENCE.md"):
     files[name]=project/"deploy"/name
 for name in ("monitor.json","hall.json","fch.json","bch.json","ordering-vectors.json"):

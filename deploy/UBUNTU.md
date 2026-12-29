@@ -12,7 +12,7 @@ These steps take you from an empty server to a serving hall. Commands with `sudo
 | A fixed public address and one inbound UDP port (8600 here) | Wallets and dealers connect to it |
 | An owner key with a little FCH, in your own wallet | It publishes the hall on chain. It never goes on the server |
 | At least one dealer who wants to use your hall | A hall with no dealer has nothing to watch |
-| `swaphall-monitor.tar.gz` and its `.sha256` | The hall, with all its libraries |
+| `swaphall-monitor.tar.gz` and its `.sha256` | The hall, with all its libraries, from the [releases page](https://github.com/nobodyoffc/SwapHall/releases) |
 
 The hall needs outbound UDP 8500 (the FCH servers), and outbound TCP 443 and 50002 (the BCH sources).
 
@@ -163,7 +163,7 @@ Name every dealer the hall should serve, not only the new one. Do the same when 
 
 ### Update the hall
 
-Your package's publisher also offers a small `swaphall-stage1.tar.gz`. It replaces the application, keeps your configuration and data, and goes back by itself if the new version does not start:
+The [releases page](https://github.com/nobodyoffc/SwapHall/releases) also has a small `swaphall-stage1.tar.gz` and its `.sha256`. It replaces the application, keeps your configuration and data, and goes back by itself if the new version does not start:
 
 ```sh
 cd "$HOME" && umask 077 && sha256sum -c swaphall-stage1.tar.gz.sha256

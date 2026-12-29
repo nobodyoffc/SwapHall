@@ -77,7 +77,7 @@ java -jar target/swaphall.jar --observe-once "$CONFIG_DIR" data/observations.db 
 
 ## Run the trial
 
-Use a JDK 17 installation, Maven and the local Freeverse build of `fc:FC-JDK:1.0-SNAPSHOT`. With a fresh Maven cache, install them from a sibling Freeverse checkout using `mvn -f ../Freeverse/pom.xml -pl FC-JDK -am install -DskipTests`, then omit `-o` on the first build. No changes to the Freeverse source or Android app are required.
+Use a JDK 17 installation, Maven and the local Freeverse build of `fc:FC-JDK:1.0-SNAPSHOT`. Use the `claude/fapi-external-components` branch of [Freeverse](https://github.com/nobodyoffc/Freeverse); each release's `BUILD.json` names the exact commit. With a fresh Maven cache, install them from a sibling Freeverse checkout using `mvn -f ../Freeverse/pom.xml -pl FC-JDK -am install -DskipTests`, then omit `-o` on the first build. No changes to the Freeverse source or Android app are required.
 
 ```sh
 cd /path/to/SwapHall
@@ -175,3 +175,6 @@ The service is an independent project. It adds no SwapHall module to FC-JDK and 
 
 **Relay (owner-approved 2026-12-24).** With `SWAPHALL_RELAY=on` and a dealer token (`SWAPHALL_DEALER_TOKEN`) in `monitor.env`, the monitor accepts `POST /dealer/deliveries` on its loopback port: `{"network","order","action","rawTx"}` with the dealer's bearer token. It relays only a transaction that settles an order the hall observed for that dealer: every input signed by the dealer key of the sending chain, the order's `pay`, `refund` or `hold` reference as the one zero-value data output, one destination besides change to the dealer (the Recovery address for a hold, never the vault or Recovery otherwise), and no output below the chain's published `minOutput`. FCH goes through either pinned FAPI server's `broadcastTx`, BCH through the Electrum servers; the reply must be the transaction's ID. Every attempt is appended to `relays.jsonl` in the data folder. The dealer engine checks amounts and the customer destination to the unit before it hands the bytes over.
 
+## License
+
+[MIT](LICENSE). The packaged libraries in `lib/` keep their own licenses.
