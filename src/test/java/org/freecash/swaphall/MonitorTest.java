@@ -330,7 +330,7 @@ class MonitorTest {
             Head checkpoint=db.status().tips().fch();
             // The other provider still has the old blocks: wait, and keep the ledger as it is.
             chains.other=List.of(checkpoint);
-            chains.tail.put(Network.FCH,LedgerTest.branch(shared,20,"won"));
+            chains.tail.put(Network.FCH,LedgerTest.branch(shared,Monitor.maxRollback(Network.FCH)+5,"won"));
             time+=60;
             var h=m.poll(chains);
             assertEquals("PAUSED",h.state());

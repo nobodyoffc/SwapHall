@@ -37,8 +37,8 @@ final class Monitor implements AutoCloseable {
             throw new java.io.IOException("No block lookup");
         }
     }
-    /** The deepest reorganization followed without the operator: about ten minutes of FCH, half an hour of BCH. */
-    static int maxRollback(Network n) { return n==Network.FCH?10:3; }
+    /** The deepest reorganization followed without the operator: each chain's own reorganization protection. */
+    static int maxRollback(Network n) { return n==Network.FCH?30:10; }
     /**
      * Two sources can name different blocks for a while during a reorganization. The monitor serves
      * nothing meanwhile and freezes at the sixth such round in a row, about an hour with the retry delays.
@@ -86,13 +86,13 @@ final class Monitor implements AutoCloseable {
         }
         @Override public List<Head> heads(Network network,long from,long to) throws Exception {
             if (network==Network.FCH) return fchHeads(from,to);
-            var node=BchNode.fromEnvironment(10);
-            var actor=new BchCheck.Http(0,8,0);
+            var node=BchNode.fromEnvironment(16);
+            var actor=new BchCheck.Http(0,16,0);
             if (node!=null) return bchHeads(BchCheck.NODE,node,actor,from,to);
-            try (var electrum=BchElectrum.fromEnvironment(10)) {
+            try (var electrum=BchElectrum.fromEnvironment(20)) {
                 if (electrum!=null) return bchHeads(BchCheck.ELECTRUM,electrum,actor,from,to);
             }
-            return bchHeads(BchCheck.BOOK,new BchCheck.Http(48,0,0),actor,from,to);
+            return bchHeads(BchCheck.BOOK,new BchCheck.Http(132,0,0),actor,from,to);
         }
     };
 
