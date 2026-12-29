@@ -8,7 +8,8 @@ if [ "$uid" -eq 0 ]; then
 fi
 cd "$HOME/swaphall-monitor"
 sha256sum --quiet -c SHA256SUMS
-mkdir -p config data "$HOME/.config/systemd/user"
+# SQLite runs its library from the temporary directory, which /tmp may forbid (noexec).
+mkdir -p config data tmp "$HOME/.config/systemd/user"
 if [ ! -f config/monitor.json ]; then
     install -m 600 examples/monitor.json config/monitor.json
 fi

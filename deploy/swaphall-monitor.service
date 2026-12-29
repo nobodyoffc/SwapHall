@@ -7,7 +7,7 @@ StartLimitBurst=4
 Type=exec
 WorkingDirectory=%h/swaphall-monitor
 ExecStartPre=/usr/bin/java -jar swaphall.jar --check-monitor config
-ExecStart=/usr/bin/java -Xms32m -Xmx384m -Djava.awt.headless=true -jar swaphall.jar --monitor config data
+ExecStart=/usr/bin/java -Xms32m -Xmx384m -Djava.awt.headless=true -Djava.io.tmpdir=%h/swaphall-monitor/tmp -jar swaphall.jar --monitor config data
 EnvironmentFile=-%h/swaphall-monitor/config/monitor.env
 UMask=0077
 NoNewPrivileges=yes
