@@ -12,16 +12,40 @@ public final class Model {
     private Model() {}
     static final Gson JSON = new GsonBuilder().disableHtmlEscaping().create();
 
-    public enum Network { FCH, BCH }
+    /** FCH and the other coin of a pair. */
+    public enum Network {
+        FCH, BCH, DOGE;
+        String key() { return name().toLowerCase(Locale.ROOT); }
+        /** The largest signed P2PKH input: a 65-byte Schnorr signature, or on DOGE a 72-byte ECDSA one. */
+        int inputBytes() { return this == DOGE ? 148 : 141; }
+    }
     public enum Role { DEALER, VAULT, RECOVERY }
     public enum Kind { PAYMENT, DONATION, INTERNAL, REVIEW }
     public enum Coverage { STARTING, COMPLETE, INCOMPLETE, FORK }
     public record Head(long height, String hash) {
         public Head { require(height >= 0 && hex(hash), "Invalid checkpoint"); }
     }
-    public record Tips(Head fch, Head bch) {
-        public Tips { Objects.requireNonNull(fch); Objects.requireNonNull(bch); }
-        public Head get(Network network) { return network == Network.FCH ? fch : bch; }
+    /** One pair's two chains: FCH, and either BCH or DOGE. The other one is null and never written. */
+    public record Tips(Head fch, Head bch, Head doge) {
+        public Tips {
+            Objects.requireNonNull(fch);
+            require((bch == null) != (doge == null), "One pair has exactly two chains");
+        }
+        public Tips(Head fch, Head bch) { this(fch, bch, null); }
+        static Tips of(Head fch, Network quote, Head other) {
+            require(quote != Network.FCH, "Invalid pair");
+            return quote == Network.BCH ? new Tips(fch, other, null) : new Tips(fch, null, other);
+        }
+        /** The coin paired with FCH. */
+        public Network quote() { return bch != null ? Network.BCH : Network.DOGE; }
+        public Head get(Network network) {
+            Head h = switch (network) { case FCH -> fch; case BCH -> bch; case DOGE -> doge; };
+            require(h != null, "Not a chain of this pair");
+            return h;
+        }
+        Tips with(Network network, Head head) {
+            return network == Network.FCH ? of(head, quote(), get(quote())) : of(fch, network, head);
+        }
     }
 
     /**
@@ -53,20 +77,20 @@ public final class Model {
                     && confirmations > 0, "Invalid side");
             require(feeRate > 0 && minOutput > 0 && exposureBps > 0 && exposureBps <= 10_000,
                     "Invalid published limits");
-            fee(feeRate, 1, 2);
+            fee(Network.DOGE, feeRate, 1, 2); // The largest charge must fit.
             Math.addExact(openingDealer, openingVault);
         }
         /**
-         * A transaction's fee at the published rate: 10 bytes, 141 per compressed P2PKH Schnorr
+         * A transaction's fee at the published rate: 10 bytes, the chain's largest compressed P2PKH
          * input, 34 per P2PKH output and 75 for the settlement reference.
          */
-        static long fee(long feeRate, int inputs, int outputs) {
-            return Math.multiplyExact(feeRate, 10 + 141L * inputs + 34L * outputs + 75);
+        static long fee(Network n, long feeRate, int inputs, int outputs) {
+            return Math.multiplyExact(feeRate, 10 + (long)n.inputBytes() * inputs + 34L * outputs + 75);
         }
         /** Charged on a refund: one input, the customer's output and the reference. */
-        public long refundFee() { return fee(feeRate, 1, 1); }
+        public long refundFee(Network n) { return fee(n, feeRate, 1, 1); }
         /** Charged on a payout: one input, the customer's output, change and the reference. */
-        public long payoutFee() { return fee(feeRate, 1, 2); }
+        public long payoutFee(Network n) { return fee(n, feeRate, 1, 2); }
         /** Earlier dealer addresses, oldest first. */
         public List<Previous> previousDealers() { return previous == null ? List.of() : previous; }
         String address(Role role) {
@@ -87,14 +111,23 @@ public final class Model {
 
     /** A fixed, operator-supplied revision for this observation run. No authority to sign. */
     public record Dealer(String sid, String owner, String swapHallId, String revision,
-                         int swapBps, int hallBps, Side fch, Side bch) {
+                         int swapBps, int hallBps, Side fch, Side bch, Side doge) {
+        public Dealer(String sid, String owner, String swapHallId, String revision, int swapBps, int hallBps,
+                      Side fch, Side bch) {
+            this(sid, owner, swapHallId, revision, swapBps, hallBps, fch, bch, null);
+        }
         public Dealer {
             require(hex(sid) && label(owner) && hex(swapHallId) && hex(revision), "Invalid service identity");
             require(swapBps >= 0 && hallBps >= 0 && (long)swapBps + hallBps < 10_000, "Invalid fees");
             Objects.requireNonNull(fch);
-            Objects.requireNonNull(bch);
+            require((bch == null) != (doge == null), "One pair has exactly two sides");
         }
-        public Side side(Network network) { return network == Network.FCH ? fch : bch; }
+        public Network quote() { return bch != null ? Network.BCH : Network.DOGE; }
+        public Side side(Network network) {
+            Side s = switch (network) { case FCH -> fch; case BCH -> bch; case DOGE -> doge; };
+            require(s != null, "Not a chain of this pair");
+            return s;
+        }
     }
 
     /** A watched address: its role, its balance at the start, and for an earlier dealer address the block of its sweep. */
@@ -113,7 +146,8 @@ public final class Model {
                 require(hallId.equals(dealer.swapHallId) && allowedOwners.contains(dealer.owner),
                         "Hall or owner not approved");
                 require(ids.add(dealer.sid), "Duplicate dealer");
-                for (Network n : Network.values()) {
+                require(dealer.quote() == start.quote(), "Dealer of another pair");
+                for (Network n : List.of(Network.FCH, start.quote())) {
                     for (Role r : Role.values())
                         require(addresses.add(n + "|" + dealer.side(n).address(r)), "Overlapping watch address");
                     for (Previous p : dealer.side(n).previousDealers())
@@ -121,6 +155,11 @@ public final class Model {
                 }
             }
         }
+        /** The coin paired with FCH. One observation covers one pair. */
+        public Network quote() { return start.quote(); }
+        public List<Network> networks() { return List.of(Network.FCH, quote()); }
+        /** The pair's name in calls, such as FCH/DOGE. */
+        public String pair() { return "FCH/" + quote(); }
         public Map<String,Watch> watches(Network n) {
             Map<String,Watch> out = new TreeMap<>();
             for (Dealer dealer : dealers) {
@@ -141,8 +180,16 @@ public final class Model {
     public record Leg(int index, String address, long amount) {
         public Leg { require(index >= 0 && label(address) && amount > 0, "Invalid movement"); }
     }
-    public record Movement(String txid, int position, List<Leg> inputs, List<Leg> outputs) {
+    /**
+     * {@code print} is set on DOGE only, where a miner can mine a payment under another ID: it names the
+     * payment by the coins it spends and the outputs it pays. See {@link RawTx#print}.
+     */
+    public record Movement(String txid, int position, List<Leg> inputs, List<Leg> outputs, String print) {
+        public Movement(String txid, int position, List<Leg> inputs, List<Leg> outputs) {
+            this(txid, position, inputs, outputs, null);
+        }
         public Movement {
+            require(print == null || hex(print), "Invalid payment print");
             require(hex(txid) && position >= 0, "Invalid transaction");
             inputs = sorted(inputs);
             outputs = sorted(outputs);
@@ -191,6 +238,11 @@ public final class Model {
     public record Event(String id, String sid, Network network, String txid, int output, long amount,
                         Head block, long included, int position, long eligibleHeight, Kind kind,
                         String revision, long refundFee) {
+        /** The same payment under the ID it was first mined with. */
+        Event named(String first) {
+            return new Event(sid + "|" + network + "|" + first + "|" + output, sid, network, first, output, amount, block,
+                    included, position, eligibleHeight, kind, revision, refundFee);
+        }
         String marker(String action) {
             require(Set.of("pay", "hold", "refund").contains(action), "Unknown reference");
             return digest("MySwap/1|" + id + "|" + action);
@@ -200,7 +252,9 @@ public final class Model {
     public record Round(long number, Tips previous, Tips current) {}
     public record Balance(long dealer, long vault, long recovery, long publicReserve) {}
     public record Status(Coverage coverage, Tips tips, long checkedAt, boolean tradingEnabled) {}
-    public record Listing(Dealer service, Balance fch, Balance bch, boolean available) {}
+    public record Listing(Dealer service, Balance fch, Balance bch, boolean available, Balance doge) {
+        public Balance side(Network n) { return switch (n) { case FCH -> fch; case BCH -> bch; case DOGE -> doge; }; }
+    }
     public record Payment(Event event, String status, long sequence, long round,
                           String payReference, String holdReference, String refundReference) {}
     public record Page(Status status, List<Entry> entries, List<Round> rounds, long nextAfter, boolean hasMore) {}

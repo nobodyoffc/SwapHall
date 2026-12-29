@@ -353,22 +353,22 @@ class HistoryTest {
     }
 
     @Test void rawTransactionsAndBranchesParse() {
-        var parsed=BchRawTx.parse(HexFormat.of().parseHex(txHex));
-        assertEquals(List.of(new BchRawTx.Outpoint(parent,1)),parsed.inputs());
+        var parsed=RawTx.parse(HexFormat.of().parseHex(txHex));
+        assertEquals(List.of(new RawTx.Outpoint(parent,1)),parsed.inputs());
         assertEquals(List.of(new BchTransfer.Output(10,script)),parsed.outputs());
-        assertThrows(IllegalArgumentException.class,()->BchRawTx.parse(HexFormat.of().parseHex(txHex+"00")));
-        assertThrows(IllegalArgumentException.class,()->BchRawTx.parse(HexFormat.of().parseHex(txHex.substring(0,40))));
+        assertThrows(IllegalArgumentException.class,()->RawTx.parse(HexFormat.of().parseHex(txHex+"00")));
+        assertThrows(IllegalArgumentException.class,()->RawTx.parse(HexFormat.of().parseHex(txHex.substring(0,40))));
         // A CashTokens output: prefix, category, bitfield 0x10 (amount only), amount 1000, then P2PKH.
         String token="ef"+"cd".repeat(32)+"10"+"fde803";
-        var withToken=BchRawTx.parse(HexFormat.of().parseHex(rawTx(List.<String[]>of(new String[]{parent,"1"}),
+        var withToken=RawTx.parse(HexFormat.of().parseHex(rawTx(List.<String[]>of(new String[]{parent,"1"}),
                 List.<Object[]>of(new Object[]{800L,token+script}))));
         assertEquals(List.of(new BchTransfer.Output(800,script)),withToken.outputs());
         // An NFT with a 2-byte commitment and no amount.
-        assertArrayEquals(HexFormat.of().parseHex(script),BchRawTx.lockingScript(
+        assertArrayEquals(HexFormat.of().parseHex(script),RawTx.lockingScript(
                 HexFormat.of().parseHex("ef"+"cd".repeat(32)+"60"+"02abcd"+script)));
         for (String bad:List.of("ef"+"cd".repeat(32)+"00","ef"+"cd".repeat(32)+"80","ef"+"cd".repeat(32)+"40"+"01ab",
                 "ef"+"cd".repeat(32)+"1000","ef"+"cd".repeat(31)))
-            assertThrows(IllegalArgumentException.class,()->BchRawTx.lockingScript(HexFormat.of().parseHex(bad+script)),bad);
+            assertThrows(IllegalArgumentException.class,()->RawTx.lockingScript(HexFormat.of().parseHex(bad+script)),bad);
         assertEquals(root,BlockProof.branch(tx,1,List.of(coin)));
         assertEquals(root,BlockProof.branch(coin,0,List.of(tx)));
         assertNotEquals(root,BlockProof.branch(tx,0,List.of(coin)));

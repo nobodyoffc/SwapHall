@@ -26,8 +26,11 @@ final class Monitor implements AutoCloseable {
         }
         Settings(Mode mode,int intervalSeconds,int port) { this(mode,intervalSeconds,intervalSeconds,port); }
     }
+    /** Two of the three traces: FCH and the pair's other chain. */
     record Round(long startedAt,long finishedAt,long elapsedMs,String result,Trace fch,Trace bch,
-                 Status checkpoint,long retryAfter) {}
+                 Status checkpoint,long retryAfter,Trace doge) {
+        List<Trace> traces() { return List.of(fch,bch!=null?bch:doge); }
+    }
     record Health(String mode,boolean tradingEnabled,boolean readOnly,boolean serving,
                   String state,JsonObject latest,Totals totals,Map<String,Usage> providers) {}
     interface Fetch {
@@ -37,8 +40,11 @@ final class Monitor implements AutoCloseable {
             throw new java.io.IOException("No block lookup");
         }
     }
-    /** The deepest reorganization followed without the operator: each chain's own reorganization protection. */
-    static int maxRollback(Network n) { return n==Network.FCH?30:10; }
+    /**
+     * The deepest reorganization followed without the operator: FCH's and BCH's own reorganization
+     * protection. DOGE nodes have none, so there it is the depth the dealer reads back (FCH_DOGE design).
+     */
+    static int maxRollback(Network n) { return switch (n) { case FCH -> 30; case BCH -> 10; case DOGE -> 120; }; }
     /**
      * Two sources can name different blocks for a while during a reorganization. The monitor serves
      * nothing meanwhile and freezes at the sixth such round in a row, about an hour with the retry delays.
@@ -86,6 +92,7 @@ final class Monitor implements AutoCloseable {
         }
         @Override public List<Head> heads(Network network,long from,long to) throws Exception {
             if (network==Network.FCH) return fchHeads(from,to);
+            if (network==Network.DOGE) return dogeHeads(from,to);
             var node=BchNode.fromEnvironment(16);
             var actor=new BchCheck.Http(0,16,0);
             if (node!=null) return bchHeads(BchCheck.NODE,node,actor,from,to);
@@ -118,6 +125,12 @@ final class Monitor implements AutoCloseable {
 
     private Chain live(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
         if (network==Network.FCH) return fch(pool,after,watches,trace);
+        if (network==Network.DOGE) {
+            var two=dogeOperators();
+            try (var a=DogeHistory.open(two.get(0),DOGE_QUERIES);var b=DogeHistory.open(two.get(1),DOGE_QUERIES)) {
+                return doge(pool,after,watches,trace,two.stream().map(DogeHistory.Operator::name).toList(),a,b);
+            }
+        }
         // The first BCH source: the hall's own node if BCHN_RPC_COOKIE is set, else public Electrum
         // servers if ELECTRUM_SERVERS is set, else BCHBlockExplorer.
         var node=BchNode.fromEnvironment(40);
@@ -156,25 +169,27 @@ final class Monitor implements AutoCloseable {
         var previous=health.totals();
         if (stopping || health.state().equals("FROZEN") || now()<previous.retryAfter()) return health();
         Tips start=ledger==null?null:ledger.status().tips();
+        // The pair's other chain. Provider checks without a watched pair still sample BCH.
+        Network quote=start==null?Network.BCH:start.quote();
         Trace left=new Trace(), right=new Trace();
         long started=now(), nanos=System.nanoTime();
         // A quiet BCH round costs no provider request: its checkpoint stands as an empty window.
         boolean bchDue=start==null || !bchCurrent || lastBch==Long.MIN_VALUE
                 || started-lastBch>=settings.bchIntervalSeconds()-30;
         var a=pool.submit(()->fetch(sources,Network.FCH,start,left));
-        var b=bchDue?pool.submit(()->fetch(sources,Network.BCH,start,right)):null;
+        var b=bchDue?pool.submit(()->fetch(sources,quote,start,right)):null;
         Chain fch=a.get(), bch;
         if (b!=null) bch=b.get();
         else {
             right.verification="NOT_DUE";
-            Head at=start.bch();
+            Head at=start.get(quote);
             bch=new Chain(at,new Window(at,at,List.of()));
         }
         if (stopping) return health();
         String result;
         // Suppress the mobile feed while a new checkpoint is being published.
         if (ledger!=null) health=new Health("WATCH",false,true,false,"COMMITTING",health.latest(),previous,health.providers());
-        boolean freeze=settle(sources,Network.FCH,start,left) | settle(sources,Network.BCH,start,right);
+        boolean freeze=settle(sources,Network.FCH,start,left) | settle(sources,quote,start,right);
         boolean conflict="HASH_CONFLICT".equals(left.issue) || "HASH_CONFLICT".equals(right.issue);
         boolean ok=fch!=null && bch!=null;
         int conflicts=conflict?previous.conflictRounds()+1:ok?0:previous.conflictRounds();
@@ -188,10 +203,10 @@ final class Monitor implements AutoCloseable {
             try {
                 ledger.commit(start,fch.window(),bch.window());
                 var tips=ledger.status().tips();
-                result=tips.equals(new Tips(fch.common(),bch.common()))?"CURRENT":"CATCHING_UP";
+                result=tips.equals(Tips.of(fch.common(),quote,bch.common()))?"CURRENT":"CATCHING_UP";
                 if (bchDue) {
                     lastBch=started;
-                    bchCurrent=tips.bch().equals(bch.common());
+                    bchCurrent=tips.get(quote).equals(bch.common());
                 }
             } catch (IllegalArgumentException | ArithmeticException | Fork e) {
                 ledger.fail(true);
@@ -207,7 +222,8 @@ final class Monitor implements AutoCloseable {
                 previous.conflicts()+(freeze || conflict?1:0),previous.disagreements()+(disagree?1:0),
                 ok?finished:previous.lastSuccess(),failed,freeze?0:finished+delay(settings.intervalSeconds(),failed),freeze,conflicts);
         var record=new Round(started,finished,TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-nanos),
-                result,left,right,ledger==null?null:ledger.status(),totals.retryAfter());
+                result,left,quote==Network.BCH?right:null,ledger==null?null:ledger.status(),totals.retryAfter(),
+                quote==Network.DOGE?right:null);
         store.save(totals,record);
         health=new Health(settings.mode().name(),false,true,result.equals("CURRENT"),result,
                 JSON.toJsonTree(record).getAsJsonObject(),totals,store.usage());
@@ -227,15 +243,18 @@ final class Monitor implements AutoCloseable {
         return new Settings(mode,interval,bch?json.get("bchIntervalSeconds").getAsBigDecimal().intValueExact():interval,
                 json.get("port").getAsBigDecimal().intValueExact());
     }
-    static Config readWatch(Path dir) throws Exception {
-        var input=AuditArchive.read(dir.resolve("hall.json"),JsonObject.class);
+    static Config readWatch(Path dir) throws Exception { return readWatch(dir,"hall.json"); }
+    static Config readWatch(Path dir,String name) throws Exception {
+        var input=AuditArchive.read(dir.resolve(name),JsonObject.class);
         require(input.keySet().equals(Set.of("hallId","allowedOwners","start","dealers")),"Unexpected hall fields");
+        String other=input.getAsJsonObject("start").has("doge")?"doge":"bch";
+        require(input.getAsJsonObject("start").keySet().equals(Set.of("fch",other)),"One pair has exactly two starting checkpoints");
         for (var element:input.getAsJsonArray("dealers")) {
             var dealer=element.getAsJsonObject();
-            require(dealer.keySet().equals(Set.of("sid","owner","swapHallId","revision","swapBps","hallBps","fch","bch"))
+            require(dealer.keySet().equals(Set.of("sid","owner","swapHallId","revision","swapBps","hallBps","fch",other))
                     && dealer.getAsJsonPrimitive("swapBps").isNumber()
                     && dealer.getAsJsonPrimitive("hallBps").isNumber(),"Missing dealer fields");
-            for (String asset:List.of("fch","bch")) {
+            for (String asset:List.of("fch",other)) {
                 var side=dealer.getAsJsonObject(asset);
                 Set<String> fields=new HashSet<>(side.keySet());
                 if (fields.remove("previous")) {
@@ -261,43 +280,94 @@ final class Monitor implements AutoCloseable {
         }
         var config=JSON.fromJson(input,Config.class);
         for (Dealer dealer:config.dealers()) require(RegistrationCheck.pairedAddresses(dealer),
-                "Watch roles must be paired public FCH and BCH addresses");
+                "Watch roles must be paired public addresses on both chains");
         return config;
     }
+    /** The pairs one hall watches, by the suffix of their files: hall.json, then hall-doge.json or hall-bch.json. */
+    static Map<String,Config> readPairs(Path dir) throws Exception {
+        Map<String,Config> out=new LinkedHashMap<>();
+        Set<String> pairs=new HashSet<>(), addresses=new HashSet<>();
+        for (String suffix:List.of("","-bch","-doge")) {
+            String name="hall"+suffix+".json";
+            if (!suffix.isEmpty() && !Files.exists(dir.resolve(name))) continue;
+            Config c=readWatch(dir,name);
+            require(suffix.isEmpty() || suffix.equals("-"+c.quote().key()),name+" holds another pair");
+            require(pairs.add(c.pair()),"Two files for the pair "+c.pair());
+            require(out.isEmpty() || out.get("").hallId().equals(c.hallId()),"The pairs name different halls");
+            // Each dealer has keys of its own, so an address can't belong to two pairs.
+            for (String a:c.watches(Network.FCH).keySet()) require(addresses.add(a),"Two pairs watch the address "+a);
+            out.put(suffix,c);
+        }
+        return out;
+    }
+
+    /** One pair's monitor with its own ledger, statistics and loopback port. A pair that stops leaves the others running. */
+    private record Pair(String suffix,Config config,Ledger ledger,MonitorStore store,Monitor monitor) {
+        SwapComponent.Pair service(HallHttp http) {
+            return new SwapComponent.Pair(config,http,http::deliverFrom,()->monitor.health().serving());
+        }
+    }
+
     static void start(Path config,Path data,boolean once) throws Exception {
         Settings settings=readSettings(config);
-        Config watch=settings.mode()==Mode.WATCH?readWatch(config):null;
         Files.createDirectories(data);
-        String name=watch==null?"providers":"watch";
-        String binding=digest("monitor/1|"+settings.mode()+"|"+JSON.toJson(watch));
-        Map<String,String> tokens=Map.of();
-        String token=System.getenv("SWAPHALL_DEALER_TOKEN");
-        if (watch!=null && token!=null) {
-            String sid=System.getenv("SWAPHALL_DEALER_SID");
-            if (sid==null && watch.dealers().size()==1) sid=watch.dealers().get(0).sid();
-            require(sid!=null,"Choose a dealer SID");
-            watch.dealer(sid);
-            tokens=Map.of(sid,token);
-        }
         boolean success=true;
         try (var file=FileChannel.open(data.resolve("monitor.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);
              var lock=file.tryLock()) {
             require(lock!=null,"Another monitor owns this data directory");
-            Path ledgerPath=data.resolve("watch.db");
-            Path statsPath=data.resolve(name+"-metrics.db");
-            if (watch!=null) require(Files.exists(ledgerPath)==Files.exists(statsPath),
-                    "Incomplete monitor database set. Preserve it for review.");
-            try (var store=new MonitorStore(statsPath,binding);
-                 var db=watch==null?null:new Ledger(ledgerPath,watch,true);
-                 var monitor=new Monitor(settings,store,db,Clock.systemUTC())) {
-                if (once) {
-                    var status=monitor.poll(monitor.live);
-                    System.out.println(JSON.toJson(status));
-                    success=Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP").contains(status.state());
-                } else monitor.loop(tokens,data);
+            if (settings.mode()==Mode.PROVIDERS) {
+                try (var store=new MonitorStore(data.resolve("providers-metrics.db"),binding(settings,null));
+                     var monitor=new Monitor(settings,store,null,Clock.systemUTC())) {
+                    var one=new Pair("",null,null,store,monitor);
+                    if (once) success=once(one);
+                    else loop(settings,List.of(one),Map.of(),data);
+                }
+            } else {
+                List<Pair> pairs=new ArrayList<>();
+                try {
+                    var configs=readPairs(config);
+                    var tokens=tokens(configs.values());
+                    for (var c:configs.entrySet()) pairs.add(open(settings,c.getKey(),c.getValue(),data));
+                    if (once) for (Pair p:pairs) success&=once(p);
+                    else loop(settings,pairs,tokens,data);
+                } finally {
+                    for (Pair p:pairs) { p.monitor().close(); p.ledger().close(); p.store().close(); }
+                }
             }
         }
         if (!success) System.exit(1);
+    }
+    private static String binding(Settings settings,Config watch) {
+        return digest("monitor/1|"+settings.mode()+"|"+JSON.toJson(watch));
+    }
+    private static Pair open(Settings settings,String suffix,Config watch,Path data) throws Exception {
+        Path ledgerPath=data.resolve("watch"+suffix+".db"), statsPath=data.resolve("watch"+suffix+"-metrics.db");
+        require(Files.exists(ledgerPath)==Files.exists(statsPath),"Incomplete monitor database set. Preserve it for review.");
+        var store=new MonitorStore(statsPath,binding(settings,watch));
+        Ledger db=null;
+        try {
+            db=new Ledger(ledgerPath,watch,true);
+            return new Pair(suffix,watch,db,store,new Monitor(settings,store,db,Clock.systemUTC()));
+        } catch (Exception e) {
+            if (db!=null) db.close();
+            store.close();
+            throw e;
+        }
+    }
+    /** The dealer token of the older HTTP deliveries, for one dealer of one pair. */
+    private static Map<String,String> tokens(Collection<Config> watches) {
+        String token=System.getenv("SWAPHALL_DEALER_TOKEN");
+        if (token==null) return Map.of();
+        List<String> sids=watches.stream().flatMap(c->c.dealers().stream()).map(Dealer::sid).toList();
+        String sid=System.getenv("SWAPHALL_DEALER_SID");
+        if (sid==null && sids.size()==1) sid=sids.get(0);
+        require(sid!=null && sids.contains(sid),"Choose a dealer SID");
+        return Map.of(sid,token);
+    }
+    private static boolean once(Pair p) throws Exception {
+        var status=p.monitor().poll(p.monitor().live);
+        System.out.println(JSON.toJson(status));
+        return Set.of("PROVIDERS_OK","CURRENT","CATCHING_UP").contains(status.state());
     }
 
     /**
@@ -305,9 +375,12 @@ final class Monitor implements AutoCloseable {
      * the relay is on. The key file holds the hall key as 64 hex digits, readable by its owner only.
      * The hall key holds no funds: it only identifies the hall to its dealers.
      */
-    private AutoCloseable fudpDelivery(HallHttp http,Path data) throws Exception {
+    private static AutoCloseable fudpDelivery(List<Pair> pairs,List<HallHttp> https,Path data) throws Exception {
         String port=System.getenv("SWAPHALL_FUDP_PORT"), file=System.getenv("SWAPHALL_HALL_KEY_FILE");
-        if (port==null && file==null) return null;
+        if (port==null && file==null) {
+            require(pairs.size()==1,"A second pair is served over FUDP only: set SWAPHALL_FUDP_PORT and SWAPHALL_HALL_KEY_FILE");
+            return null;
+        }
         require(port!=null && file!=null && "on".equals(System.getenv("SWAPHALL_RELAY")),
                 "FUDP delivery needs SWAPHALL_FUDP_PORT, SWAPHALL_HALL_KEY_FILE and SWAPHALL_RELAY=on");
         Path keyFile=Path.of(file);
@@ -317,60 +390,112 @@ final class Monitor implements AutoCloseable {
         String hex=Files.readString(keyFile).trim();
         require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
         // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
+        byte[] key=java.util.HexFormat.of().parseHex(hex);
         String price=System.getenv("SWAPHALL_FAPI_PRICE_PER_KB");
+        Pair first=pairs.get(0);
         if (price!=null) {
             // The hall as a light FAPI server (SWAP_HALL@No1_NrC7) on the same node and key, which also
             // keeps answering the dealer's older swaphall.delivery and swaphall.status services.
-            var fapi=new HallFapi(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
-                    data.resolve("fapi"),http,http::deliverFrom,()->health().serving(),price,
+            List<SwapComponent.Pair> services=new ArrayList<>();
+            for (int i=0;i<pairs.size();i++) services.add(pairs.get(i).service(https.get(i)));
+            Ledger ledger=first.ledger();
+            var fapi=new HallFapi(services,key,Integer.parseInt(port),data.resolve("fapi"),price,
                     ()->{ synchronized (ledger) {
                         try { return ledger.status().tips().fch().height(); }
                         catch (java.sql.SQLException e) { throw new IllegalStateException(e); } } },HallFapi.UPSTREAM);
             fapi.start();
-            System.out.println("FAPI SWAP_HALL service for "+fapi.fid()+" on UDP port "+port+", "+price+" FCH per KB");
+            System.out.println("FAPI SWAP_HALL service for "+fapi.fid()+" on UDP port "+port+", "+price+" FCH per KB, "
+                    +String.join(" and ",pairs.stream().map(p->p.config().pair()).toList()));
             return fapi;
         }
-        var fudp=new FudpDelivery(ledger.config(),java.util.HexFormat.of().parseHex(hex),Integer.parseInt(port),
-                data.resolve("fudp"),http::deliverFrom,()->health().serving());
+        require(pairs.size()==1,"A second pair needs the FAPI service: set SWAPHALL_FAPI_PRICE_PER_KB");
+        var fudp=new FudpDelivery(first.config(),key,Integer.parseInt(port),data.resolve("fudp"),
+                https.get(0)::deliverFrom,()->first.monitor().health().serving());
         fudp.start();
         System.out.println("FUDP deliveries for "+fudp.fid()+" on UDP port "+port);
         return fudp;
     }
 
-    private void loop(Map<String,String> tokens,Path data) throws Exception {
+    /** The rounds of one pair until shutdown. A frozen pair waits for the operator. */
+    private void rounds(CountDownLatch shutdown) throws Exception {
+        while (!stopping) {
+            var status=poll(live);
+            System.out.println(JSON.toJson(status));
+            if (status.state().equals("FROZEN")) { shutdown.await(); return; }
+            long wait=Math.max(1,status.totals().retryAfter()-now());
+            if (shutdown.await(wait,TimeUnit.SECONDS)) return;
+        }
+    }
+
+    private static void loop(Settings settings,List<Pair> pairs,Map<String,String> tokens,Path data) throws Exception {
         CountDownLatch shutdown=new CountDownLatch(1), done=new CountDownLatch(1);
         Thread hook=new Thread(()->{
-            stopping=true;
+            for (Pair p:pairs) p.monitor().stopping=true;
             shutdown.countDown();
             try { done.await(25,TimeUnit.SECONDS); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
         });
-        try (var http=new HallHttp(ledger,settings.port(),tokens,Clock.systemUTC(),this::health)) {
+        List<HallHttp> https=new ArrayList<>();
+        AutoCloseable fudp=null;
+        try {
             Runtime.getRuntime().addShutdownHook(hook);
             boolean relay="on".equals(System.getenv("SWAPHALL_RELAY"));
-            String servers=System.getenv("ELECTRUM_SERVERS");
-            // BCH is broadcast through Electrum only: without it, the first BCH payout would fail.
-            require(!relay || servers!=null && !servers.isBlank(),"SWAPHALL_RELAY=on needs ELECTRUM_SERVERS (for example, default)");
-            if (relay)
-                http.enableRelay(Monitor::broadcast,data.resolve("relays.jsonl"));
-            AutoCloseable fudp=fudpDelivery(http,data);
-            http.start();
-            System.out.println("Read-only "+settings.mode()+" at http://127.0.0.1:"+http.port()+"/monitor");
-            while (!stopping) {
-                var status=poll(live);
-                System.out.println(JSON.toJson(status));
-                if (status.state().equals("FROZEN")) { shutdown.await(); break; }
-                long wait=Math.max(1,status.totals().retryAfter()-now());
-                shutdown.await(wait,TimeUnit.SECONDS);
+            for (int i=0;i<pairs.size();i++) {
+                Pair p=pairs.get(i);
+                Map<String,String> own=new HashMap<>(tokens);
+                if (p.config()!=null) own.keySet().retainAll(p.config().dealers().stream().map(Dealer::sid).toList());
+                var http=new HallHttp(p.ledger(),settings.port()+i,own,Clock.systemUTC(),p.monitor()::health);
+                https.add(http);
+                if (relay) {
+                    String servers=System.getenv("ELECTRUM_SERVERS");
+                    // BCH is broadcast through Electrum only: without it, the first BCH payout would fail.
+                    require(p.config()==null || p.config().quote()!=Network.BCH || servers!=null && !servers.isBlank(),
+                            "SWAPHALL_RELAY=on needs ELECTRUM_SERVERS (for example, default)");
+                    http.enableRelay(Monitor::broadcast,data.resolve("relays"+p.suffix()+".jsonl"));
+                }
             }
-            if (fudp!=null) fudp.close();
+            fudp=fudpDelivery(pairs,https,data);
+            List<Thread> threads=new ArrayList<>();
+            List<Exception> failures=Collections.synchronizedList(new ArrayList<>());
+            for (int i=0;i<pairs.size();i++) {
+                Pair p=pairs.get(i);
+                https.get(i).start();
+                System.out.println("Read-only "+settings.mode()+(p.config()==null?"":" "+p.config().pair())
+                        +" at http://127.0.0.1:"+https.get(i).port()+"/monitor");
+                var t=new Thread(()->{
+                    try { p.monitor().rounds(shutdown); }
+                    catch (Exception e) {
+                        failures.add(e);
+                        p.monitor().stopped();
+                        System.err.println("Stopped"+(p.config()==null?"":" "+p.config().pair())+" ("+e.getClass().getSimpleName()
+                                +"). Any other pair goes on. Restart the service after checking");
+                    }
+                },"swaphall-rounds"+p.suffix());
+                threads.add(t);
+                t.start();
+            }
+            for (Thread t:threads) t.join();
+            // Every pair stopped on its own: let the service manager start the hall again.
+            if (failures.size()==pairs.size()) throw failures.get(0);
         } finally {
+            if (fudp!=null) fudp.close();
+            for (var http:https) http.close();
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
         }
     }
+    private void stopped() {
+        var h=health;
+        health=new Health(h.mode(),false,true,false,"STOPPED",h.latest(),h.totals(),h.providers());
+    }
 
-    /** FCH through either pinned FAPI server, BCH through the configured Electrum servers. */
+    /** FCH through either pinned FAPI server, BCH and DOGE through their Electrum servers. */
     static String broadcast(Network network, String raw) throws Exception {
+        if (network==Network.DOGE) {
+            var two=dogeOperators();
+            try (var a=DogeHistory.open(two.get(0),8);var b=DogeHistory.open(two.get(1),8)) {
+                return DogeHistory.broadcast(List.of(a,b),raw);
+            }
+        }
         if (network==Network.BCH) {
             try (BchElectrum electrum=BchElectrum.fromEnvironment(4)) {
                 require(electrum!=null,"No Electrum servers configured");

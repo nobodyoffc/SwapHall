@@ -43,17 +43,26 @@ final class BchElectrum implements Get, AutoCloseable {
     private final Dialer dialer;
     private final int limit;
     private final String forkHash;
+    private final long forkHeight;
+    private final boolean mergeMined;
     private Socket socket;
     private OutputStream out;
     private InputStream in;
     private long id;
+    /** Requests sent and not yet read, and answers that came before their turn. */
+    private final Set<Long> open=new HashSet<>();
+    private final Map<Long,JsonObject> early=new HashMap<>();
     int requests;
     String failureCode, server;
 
     BchElectrum(List<String> servers,Dialer dialer,int limit) { this(servers,dialer,limit,FORK_HASH); }
-    BchElectrum(List<String> servers,Dialer dialer,int limit,String forkHash) {
-        require(!servers.isEmpty() && limit>0 && hex(forkHash),"Invalid Electrum settings");
-        this.forkHash=forkHash;
+    BchElectrum(List<String> servers,Dialer dialer,int limit,String forkHash) { this(servers,dialer,limit,FORK_HEIGHT,forkHash,false); }
+    /** Another chain's servers, recognized by their block at {@code height}. {@code mergeMined}: mining data may follow a header's 80 bytes. */
+    BchElectrum(List<String> servers,Dialer dialer,int limit,long height,String hash,boolean mergeMined) {
+        require(!servers.isEmpty() && limit>0 && hex(hash),"Invalid Electrum settings");
+        this.forkHash=hash;
+        this.forkHeight=height;
+        this.mergeMined=mergeMined;
         for (String s:servers) require(s.matches("[a-z0-9.-]+:[0-9]{1,5}"),"Invalid Electrum server");
         this.servers=List.copyOf(servers);
         this.dialer=dialer;
@@ -80,7 +89,7 @@ final class BchElectrum implements Get, AutoCloseable {
                 var tip=call("blockchain.headers.subscribe").getAsJsonObject();
                 var row=new JsonObject();
                 row.add("height",tip.get("height"));
-                row.add("hex",tip.get("hex"));
+                row.add("hex",plain(tip.get("hex")));
                 return row;
             }
             case "header" -> {
@@ -111,8 +120,26 @@ final class BchElectrum implements Get, AutoCloseable {
     private JsonObject header(long height) throws IOException {
         var row=new JsonObject();
         row.addProperty("height",height);
-        row.add("hex",call("blockchain.block.header",new JsonPrimitive(height)));
+        row.add("hex",plain(call("blockchain.block.header",new JsonPrimitive(height))));
         return row;
+    }
+    /** The 80 bytes the block's hash covers. */
+    private JsonElement plain(JsonElement header) {
+        if (!mergeMined || header==null || !header.isJsonPrimitive()) return header;
+        String hex=header.getAsString();
+        return hex.length()<=160?header:new JsonPrimitive(hex.substring(0,160));
+    }
+
+    /** The raw headers from..to, asked for together so that many take few round trips. */
+    List<String> headers(long from,long to) throws IOException {
+        connect();
+        List<String> out=new ArrayList<>();
+        for (long start=from;start<=to;start+=50) {
+            List<Long> sent=new ArrayList<>();
+            for (long h=start;h<=Math.min(to,start+49);h++) sent.add(send("blockchain.block.header",new JsonPrimitive(h)));
+            for (long one:sent) out.add(plain(receive(one)).getAsString());
+        }
+        return out;
     }
 
     private void connect() throws IOException {
@@ -124,8 +151,8 @@ final class BchElectrum implements Get, AutoCloseable {
                 out=socket.getOutputStream();
                 in=new BufferedInputStream(socket.getInputStream());
                 call("server.version",new JsonPrimitive("SwapHall"),new JsonPrimitive("1.4"));
-                var fork=BlockProof.rawHeader(header(FORK_HEIGHT).get("hex").getAsString());
-                if (!forkHash.equals(fork.hash())) throw new IOException("Not a BCH server");
+                var fork=BlockProof.rawHeader(header(forkHeight).get("hex").getAsString());
+                if (!forkHash.equals(fork.hash())) throw new IOException("A server of another chain");
                 server=s;
                 return;
             } catch (IOException | RuntimeException e) {
@@ -145,6 +172,9 @@ final class BchElectrum implements Get, AutoCloseable {
     }
 
     private JsonElement call(String method,JsonElement... params) throws IOException {
+        return receive(send(method,params));
+    }
+    private long send(String method,JsonElement... params) throws IOException {
         require(requests<limit,"Electrum request budget reached");
         requests++;
         var body=new JsonObject();
@@ -154,11 +184,31 @@ final class BchElectrum implements Get, AutoCloseable {
         var list=new JsonArray();
         for (var p:params) list.add(p);
         body.add("params",list);
-        JsonObject reply;
         try {
             out.write((body+"\n").getBytes(StandardCharsets.UTF_8));
             out.flush();
-            reply=JsonParser.parseString(line()).getAsJsonObject();
+        } catch (IOException e) {
+            close();
+            failureCode="CONNECTION_FAILED";
+            throw new BchProviders.Unavailable(failureCode);
+        }
+        open.add(id);
+        return id;
+    }
+    private JsonElement receive(long id) throws IOException {
+        JsonObject reply;
+        try {
+            reply=early.remove(id);
+            for (int notices=0;reply==null;) {
+                var next=JsonParser.parseString(line()).getAsJsonObject();
+                if (next.has("method") && !next.has("id")) {
+                    // A notice of a new block may come before the answer.
+                    if (++notices>100) throw new IOException("Only notices");
+                } else if (next.has("id") && !next.get("id").isJsonNull() && next.get("id").getAsLong()!=id
+                        && open.contains(next.get("id").getAsLong())) early.put(next.get("id").getAsLong(),next);
+                else reply=next;
+            }
+            open.remove(id);
         } catch (SocketTimeoutException e) {
             close();
             failureCode="REQUEST_TIMEOUT";
@@ -198,5 +248,7 @@ final class BchElectrum implements Get, AutoCloseable {
         socket=null;
         out=null;
         in=null;
+        open.clear();
+        early.clear();
     }
 }

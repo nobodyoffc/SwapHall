@@ -3,11 +3,13 @@ package org.freecash.swaphall;
 import java.util.*;
 import static org.freecash.swaphall.Model.*;
 
-/** A serialized BCH transaction: its spent outpoints and its outputs. The caller checks the ID. */
-record BchRawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
+/** A serialized BCH or DOGE transaction: its spent outpoints and its outputs. The caller checks the ID. */
+record RawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
     record Outpoint(String id,int index) {}
 
-    static BchRawTx parse(byte[] b) {
+    static RawTx parse(byte[] b) { return parse(b,true); }
+    /** {@code tokens}: BCH, where a CashTokens prefix may stand before an output's script. */
+    static RawTx parse(byte[] b,boolean tokens) {
         var r=new Reader(b);
         r.skip(4);
         long n=r.varint();
@@ -19,7 +21,8 @@ record BchRawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
             long index=r.uint32();
             r.skip(Math.toIntExact(r.varint()));
             r.skip(4);
-            require(index<=Integer.MAX_VALUE,"Invalid BCH prevout index");
+            // A block reward spends no coin: its index is 0xffffffff.
+            require(index<=Integer.MAX_VALUE || index==0xffffffffL,"Invalid prevout index");
             inputs.add(new Outpoint(HexFormat.of().formatHex(prev),(int)index));
         }
         long m=r.varint();
@@ -28,11 +31,26 @@ record BchRawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
         for (long i=0;i<m;i++) {
             long value=r.int64();
             require(value>=0,"Invalid BCH output value");
-            outputs.add(new BchTransfer.Output(value,HexFormat.of().formatHex(lockingScript(r.bytes(Math.toIntExact(r.varint()))))));
+            byte[] script=r.bytes(Math.toIntExact(r.varint()));
+            outputs.add(new BchTransfer.Output(value,HexFormat.of().formatHex(tokens?lockingScript(script):script)));
         }
         r.skip(4);
         require(r.at==b.length,"Trailing BCH transaction bytes");
-        return new BchRawTx(List.copyOf(inputs),List.copyOf(outputs));
+        return new RawTx(List.copyOf(inputs),List.copyOf(outputs));
+    }
+
+    /**
+     * What makes two DOGE transactions the same payment: the coins they spend, in order, and the outputs.
+     * A miner can change the signatures' encoding, and so the ID, but nothing in here. The dealer app
+     * computes the same digest.
+     */
+    static String print(byte[] raw) {
+        var t=parse(raw,false);
+        var s=new StringBuilder("in "+t.inputs.size());
+        for (var i:t.inputs) s.append(' ').append(i.id()).append(':').append(i.index());
+        s.append(" out ").append(t.outputs.size());
+        for (var o:t.outputs) s.append(' ').append(o.units()).append(':').append(o.script());
+        return digest(s.toString());
     }
 
     /**

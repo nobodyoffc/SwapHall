@@ -82,10 +82,10 @@ record BchTransfer(List<Input> inputs,List<Output> outputs) {
         if (resolve) require(totalInput>=result.total(),"Insufficient input value");
         return result;
     }
-    private static BchRawTx raw(BchProviders p,String id) throws Exception {
+    private static RawTx raw(BchProviders p,String id) throws Exception {
         byte[] bytes=HexFormat.of().parseHex(p.get(ELECTRUM,"tx/"+id).get("hex").getAsString());
         require(id.equals(BlockProof.hash(bytes)),"BCH transaction ID and bytes differ");
-        return BchRawTx.parse(bytes);
+        return RawTx.parse(bytes);
     }
 
     // From the node block already verified against its header: no further request.

@@ -164,6 +164,52 @@ final class MonitorSources {
             return heads;
         });
     }
+    static final int DOGE_WINDOWS=5;
+    /** Requests per operator and round: headers, six addresses in each window, and the payments found. */
+    static final int DOGE_QUERIES=1500;
+
+    static List<DogeHistory.Operator> dogeOperators() { return DogeHistory.operators(System.getenv("DOGE_ELECTRUM_SERVERS")); }
+    static List<Head> dogeHeads(long from,long to) throws Exception {
+        var two=dogeOperators();
+        try (var a=DogeHistory.open(two.get(0),DOGE_QUERIES);var b=DogeHistory.open(two.get(1),DOGE_QUERIES)) {
+            return agreed(DogeHistory.heads(a,from,to),DogeHistory.heads(b,from,to));
+        }
+    }
+
+    /** One DOGE round over two operators' servers. */
+    static Chain doge(ExecutorService pool,Head after,Set<String> watches,Trace trace,
+                      List<String> names,BchElectrum a,BchElectrum b) throws Exception {
+        trace.providers=names;
+        long[] nanos=new long[2];
+        Head[] tips=new Head[2];
+        boolean ok=false;
+        try {
+            Future<Head> l=pool.submit(()->timedTip(a,nanos,0)), r=pool.submit(()->timedTip(b,nanos,1));
+            try { tips[0]=get(l); }
+            finally { tips[1]=get(r); }
+            Head cutoff=common(tips[0],tips[1],trace,h->DogeHistory.at(tips[0].height()>tips[1].height()?a:b,h));
+            var result=range(after,cutoff,DogeHistory.MAX_BLOCKS,DOGE_WINDOWS,
+                    (from,end)->new DogeHistory(a,b,end).read(from,watches));
+            ok=true;
+            return result;
+        } finally {
+            for (int i=0;i<2;i++) {
+                var e=i==0?a:b;
+                trace.samples.add(new Sample(names.get(i),e.requests,nanos[i]/1_000_000,null,null,tips[i],
+                        ok || tips[i]!=null && e.failureCode==null?0:1));
+                if (!ok && trace.failureCode==null && e.failureCode!=null) {
+                    trace.failureCode="DOGE_"+e.failureCode;
+                    trace.failedOperation=names.get(i);
+                }
+            }
+        }
+    }
+    private static Head timedTip(BchElectrum e,long[] nanos,int i) throws Exception {
+        long begin=System.nanoTime();
+        try { return DogeHistory.tip(e); }
+        finally { nanos[i]=System.nanoTime()-begin; }
+    }
+
     static List<Head> agreed(List<Head> a,List<Head> b) throws Conflict {
         if (!a.equals(b)) throw new Conflict();
         return a;

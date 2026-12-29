@@ -19,9 +19,9 @@ final class ServiceHistory {
      */
     record Side(int confirmations,long feeRate,long minOutput,int exposureBps) {
         /** Charged on a refund: one input, the customer's output and the reference (260 bytes). */
-        long refundFee() { return Model.Side.fee(feeRate,1,1); }
+        long refundFee() { return Model.Side.fee(Network.FCH,feeRate,1,1); }
         /** Charged on a payout: one input, the customer's output, change and the reference (294 bytes). */
-        long payoutFee() { return Model.Side.fee(feeRate,1,2); }
+        long payoutFee() { return Model.Side.fee(Network.FCH,feeRate,1,2); }
         /** A payment whose refund would fall below the minimum output is dust the dealer keeps, unless it is swapped (FBSP1V3). */
         boolean dust(long amount) { return amount-refundFee()<minOutput; }
         /** floor(confirmed reserve * exposureBps / 10000). */

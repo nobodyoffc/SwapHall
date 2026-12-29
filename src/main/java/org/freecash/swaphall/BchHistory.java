@@ -245,10 +245,13 @@ final class BchHistory implements Source {
         return w;
     }
 
+    static byte[] hash160(String address) {
+        return Arrays.copyOfRange(Bech32Address.fromWords(Bech32Address.decode("bitcoincash:"+address).words),1,21);
+    }
+
     /** The Electrum script hash of a P2PKH CashAddr: SHA-256 of the output script, reversed. */
     static String scriptHash(String address) throws Exception {
-        byte[] decoded=Bech32Address.fromWords(Bech32Address.decode("bitcoincash:"+address).words);
-        byte[] script=HexFormat.of().parseHex("76a914"+HexFormat.of().formatHex(Arrays.copyOfRange(decoded,1,21))+"88ac");
+        byte[] script=HexFormat.of().parseHex("76a914"+HexFormat.of().formatHex(hash160(address))+"88ac");
         byte[] h=java.security.MessageDigest.getInstance("SHA-256").digest(script);
         for (int i=0,j=h.length-1;i<j;i++,j--) { byte t=h[i]; h[i]=h[j]; h[j]=t; }
         return HexFormat.of().formatHex(h);

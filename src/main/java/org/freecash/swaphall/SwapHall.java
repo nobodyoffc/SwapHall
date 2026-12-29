@@ -21,8 +21,10 @@ public final class SwapHall {
         if (args.length==2 && "--check-monitor".equals(args[0])) {
             var dir=Path.of(args[1]);
             var settings=Monitor.readSettings(dir);
-            if (settings.mode()==Monitor.Mode.WATCH) Monitor.readWatch(dir);
-            System.out.println("Read-only configuration valid for "+settings.mode()+" on 127.0.0.1:"+settings.port());
+            String pairs="";
+            if (settings.mode()==Monitor.Mode.WATCH)
+                for (var c:Monitor.readPairs(dir).values()) pairs+=" "+c.pair();
+            System.out.println("Read-only configuration valid for "+settings.mode()+pairs+" on 127.0.0.1:"+settings.port());
             return;
         }
         if (args.length==3 && ("--monitor".equals(args[0]) || "--monitor-once".equals(args[0]))) {
@@ -109,7 +111,7 @@ public final class SwapHall {
         try (Ledger ledger = replay ? Ledger.replay(db,config) : new Ledger(db,config)) {
             HallScanner scanner = replay ? null : new HallScanner(ledger,
                     new FileSource(dir.resolve("fch.json"),config.start().fch()),
-                    new FileSource(dir.resolve("bch.json"),config.start().bch()));
+                    new FileSource(dir.resolve(config.quote().key()+".json"),config.start().get(config.quote())));
             Status initial = replay ? ledger.status() : scanner.scan();
             if (args[0].equals("--once")) {
                 System.out.println(JSON.toJson(Map.of("status",initial,"dealers",ledger.listings())));

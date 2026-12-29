@@ -61,7 +61,7 @@ public final class HallHttp implements AutoCloseable {
     /** The reads wallets get through the SWAP_HALL component: no diagnostics, order feed, hints or deliveries. */
     static boolean publicPath(String path) {
         return path.equals("/health") || path.equals("/dealers") || path.matches("/dealers/[0-9a-f]{64}/history")
-                || path.matches("/payments/(FCH|BCH)/[0-9a-f]{64}");
+                || path.matches("/payments/(FCH|BCH|DOGE)/[0-9a-f]{64}");
     }
 
     public int port() { return server.getAddress().getPort(); }
@@ -160,7 +160,7 @@ public final class HallHttp implements AutoCloseable {
                 return observation(status,Map.of("status",status,"dealers",ledger.listings()));
             }
         }
-        if (path.matches("/payments/(FCH|BCH)/[0-9a-f]{64}")) {
+        if (path.matches("/payments/(FCH|BCH|DOGE)/[0-9a-f]{64}")) {
             String[] parts = path.split("/");
             synchronized (ledger) {
                 Status status = ledger.status();
@@ -200,7 +200,7 @@ public final class HallHttp implements AutoCloseable {
         return deliverFrom(sid,req.getRequestBody().readNBytes(MAX_DELIVERY+1));
     }
 
-    static final int MAX_DELIVERY=210_000;
+    static final int MAX_DELIVERY=410_000;
 
     /**
      * The one delivery check, for a dealer already authenticated (by its token over HTTP,
@@ -221,6 +221,10 @@ public final class HallHttp implements AutoCloseable {
         synchronized (ledger) {
             if (!monitor.get().serving()) return error(503,"Waiting for both monitored chains");
             order=ledger.order(sid,r.order());
+            if (order==null && r.deposit()!=null) {
+                try { order=ledger.renamedOrder(sid,r.order(),HexFormat.of().parseHex(r.deposit())); }
+                catch (IllegalArgumentException e) { return error(422,e.getMessage()); }
+            }
         }
         if (order==null) return error(404,"Unknown order");
         try {

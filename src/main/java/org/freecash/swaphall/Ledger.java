@@ -78,7 +78,7 @@ public final class Ledger implements AutoCloseable {
                 put("binding",binding);
                 put("tips",JSON.toJson(config.start()));
                 put("checked","0");
-                for (Network n : Network.values()) {
+                for (Network n : config.networks()) {
                     Head origin = config.start().get(n);
                     write("INSERT INTO blocks VALUES(?,?,?,?)", n,origin.height(),origin.hash(),0);
                     for (var w : config.watches(n).entrySet()) {
@@ -107,19 +107,20 @@ public final class Ledger implements AutoCloseable {
             put("coverage",fork ? Coverage.FORK.name() : Coverage.INCOMPLETE.name());
     }
 
-    synchronized void commit(Tips previous, Window fch, Window bch) throws SQLException {
+    synchronized void commit(Tips previous, Window fch, Window other) throws SQLException {
         db.setAutoCommit(false);
         try {
             Status before = status();
             require(before.coverage() != Coverage.FORK && previous.equals(before.tips()), "Stale scan");
             fch.verify(previous.fch());
-            bch.verify(previous.bch());
-            Tips tips = new Tips(fch.tip(),bch.tip());
+            Network quote = config.quote();
+            other.verify(previous.get(quote));
+            Tips tips = Tips.of(fch.tip(),quote,other.tip());
             if (!tips.equals(previous)) {
                 long round = next("SELECT COALESCE(MAX(n),0) FROM rounds");
                 write("INSERT INTO rounds VALUES(?,?)",round,JSON.toJson(new Round(round,previous,tips)));
                 apply(Network.FCH,fch);
-                apply(Network.BCH,bch);
+                apply(quote,other);
                 sequence(round,tips);
                 // Check that even the combined public reserve fits in our integer range.
                 listings();
@@ -165,7 +166,7 @@ public final class Ledger implements AutoCloseable {
             else removed.add(0,new Head(seen.height(),ours));
         }
         if (to == null) throw new Fork();
-        String cutoff = "$.current." + n.name().toLowerCase(Locale.ROOT) + ".height";
+        String cutoff = "$.current." + n.key() + ".height";
         if (!"0".equals(one("SELECT count(*) FROM movements WHERE net=? AND height>?",n,to.height()))
                 || !"0".equals(one("SELECT count(*) FROM events e JOIN rounds r ON e.round=r.n "
                         + "WHERE json_extract(r.body,?)>?",cutoff,to.height())))
@@ -175,7 +176,7 @@ public final class Ledger implements AutoCloseable {
         try {
             write("INSERT INTO rollbacks(net,time,body) VALUES(?,?,?)",n,Instant.now().getEpochSecond(),JSON.toJson(done));
             for (Head h : removed) write("DELETE FROM blocks WHERE net=? AND height=? AND hash=?",n,h.height(),h.hash());
-            put("tips",JSON.toJson(n == Network.FCH ? new Tips(to,before.tips().bch()) : new Tips(before.tips().fch(),to)));
+            put("tips",JSON.toJson(before.tips().with(n,to)));
             put("coverage",Coverage.INCOMPLETE.name());
             db.commit();
         } catch (SQLException | RuntimeException e) {
@@ -218,7 +219,7 @@ public final class Ledger implements AutoCloseable {
                     String id = sid + "|" + n + "|" + tx.txid() + "|" + leg.index();
                     long eligible = Math.addExact(block.height(),side.confirmations()-1L);
                     Event event = new Event(id,sid,n,tx.txid(),leg.index(),leg.amount(),block,frame.time(),
-                            tx.position(),eligible,kind,d.revision(),side.refundFee());
+                            tx.position(),eligible,kind,d.revision(),side.refundFee(n));
                     write("INSERT INTO events(id,sid,net,txid,eligible,body) VALUES(?,?,?,?,?,?)",
                             id,sid,n,tx.txid(),eligible,JSON.toJson(event));
                 }
@@ -259,7 +260,7 @@ public final class Ledger implements AutoCloseable {
     // Compare only the two heads. A backwards timestamp never reorders one chain.
     private void sequence(long round, Tips tips) throws SQLException {
         Deque<Candidate> left = ready(Network.FCH,tips.fch());
-        Deque<Candidate> right = ready(Network.BCH,tips.bch());
+        Deque<Candidate> right = ready(config.quote(),tips.get(config.quote()));
         long seq = next("SELECT COALESCE(MAX(seq),0) FROM events");
         while (!left.isEmpty() || !right.isEmpty()) {
             Candidate item = right.isEmpty() || !left.isEmpty() && left.peek().time <= right.peek().time
@@ -272,8 +273,11 @@ public final class Ledger implements AutoCloseable {
 
     public synchronized List<Listing> listings() throws SQLException {
         List<Listing> result = new ArrayList<>();
-        for (Dealer d : config.dealers())
-            result.add(new Listing(d,balance(d,Network.FCH),balance(d,Network.BCH),false));
+        for (Dealer d : config.dealers()) {
+            Balance other = balance(d,config.quote());
+            boolean bch = config.quote() == Network.BCH;
+            result.add(new Listing(d,balance(d,Network.FCH),bch ? other : null,false,bch ? null : other));
+        }
         return result;
     }
     private Balance balance(Dealer d, Network n) throws SQLException {
@@ -283,7 +287,7 @@ public final class Ledger implements AutoCloseable {
     }
 
     public synchronized List<Payment> payments(Network n, String txid) throws SQLException {
-        require(hex(txid), "Invalid transaction ID");
+        require(hex(txid) && config.networks().contains(n), "Invalid transaction ID or chain");
         List<Payment> out = new ArrayList<>();
         try (PreparedStatement ps = statement("SELECT body,seq,round FROM events WHERE net=? AND txid=? ORDER BY id",n,txid);
              ResultSet rs = ps.executeQuery()) {
@@ -340,6 +344,22 @@ public final class Ledger implements AutoCloseable {
             if (!page.hasMore()) return null;
             after=page.nextAfter();
         }
+    }
+
+    /**
+     * The observed order {@code id} names, when the chain now holds that payment under another ID (DOGE).
+     * {@code deposit} is the payment as it was first mined: its hash must be the ID in {@code id}, and it must
+     * spend the same coins and pay the same outputs as the one observed. Returns null if none matches.
+     */
+    public synchronized Event renamedOrder(String sid, String id, byte[] deposit) throws SQLException {
+        String[] p = id.split("\\|",-1);
+        require(p.length == 4 && p[0].equals(sid) && p[1].equals(Network.DOGE.name()) && config.quote() == Network.DOGE
+                && hex(p[2]) && p[3].matches("0|[1-9][0-9]{0,8}"), "Only a DOGE payment can have another ID");
+        require(BlockProof.hash(deposit).equals(p[2]), "The deposit's bytes are not the order's transaction");
+        String mined = one("SELECT txid FROM movements WHERE net=? AND json_extract(body,'$.print')=?",
+                Network.DOGE,RawTx.print(deposit));
+        Event e = mined == null ? null : order(sid,sid + "|" + Network.DOGE + "|" + mined + "|" + p[3]);
+        return e == null ? null : e.named(p[2]);
     }
 
     private long units(Network n, String address) throws SQLException {

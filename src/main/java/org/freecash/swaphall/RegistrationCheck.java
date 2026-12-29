@@ -54,7 +54,7 @@ public final class RegistrationCheck {
                 || !matchesFid(params.get("recoveryPubkey"),d.fch().recovery())
                 || !pairedAddresses(d)
                 || !(params.get("limits") instanceof Map<?,?> limits) || limits.size() != 2
-                || !limitsMatch(limits.get("FCH"),d.fch()) || !limitsMatch(limits.get("BCH"),d.bch()))
+                || !limitsMatch(limits.get("FCH"),d.fch()) || !limitsMatch(limits.get(d.quote().name()),d.side(d.quote())))
             return Result.MISMATCH;
         return Result.CURRENT_FIELDS_MATCH;
     }
@@ -73,21 +73,30 @@ public final class RegistrationCheck {
                 && fid.equals(KeyTools.pubkeyToFchAddr(value));
     }
 
+    /** The address of an FID's key on a chain, as the hall's configuration writes it. */
+    static String address(Network n, String fid) {
+        byte[] hash=KeyTools.addrToHash160(fid);
+        return switch (n) {
+            case FCH -> fid;
+            case BCH -> KeyTools.hash160ToBchBech32Addr(hash);
+            case DOGE -> KeyTools.hash160ToDogeAddr(hash);
+        };
+    }
+
     /** Each role uses the same P2PKH key hash on both networks. Does not prove control. */
     static boolean pairedAddresses(Dealer d) {
         for (Role role:Role.values()) {
             String fid=d.fch().address(role);
             FchHistory.validateAddress(fid);
-            String cashAddr=KeyTools.hash160ToBchBech32Addr(KeyTools.addrToHash160(fid));
-            if (!cashAddr.equals(d.bch().address(role))) return false;
+            if (!address(d.quote(),fid).equals(d.side(d.quote()).address(role))) return false;
         }
         // Earlier dealer addresses pair the same way, in the same order.
         var fch=d.fch().previousDealers();
-        var bch=d.bch().previousDealers();
-        if (fch.size()!=bch.size()) return false;
+        var other=d.side(d.quote()).previousDealers();
+        if (fch.size()!=other.size()) return false;
         for (int i=0;i<fch.size();i++) {
             FchHistory.validateAddress(fch.get(i).dealer());
-            if (!KeyTools.hash160ToBchBech32Addr(KeyTools.addrToHash160(fch.get(i).dealer())).equals(bch.get(i).dealer()))
+            if (!address(d.quote(),fch.get(i).dealer()).equals(other.get(i).dealer()))
                 return false;
         }
         return true;

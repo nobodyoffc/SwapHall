@@ -272,7 +272,7 @@ class MonitorTest {
 
     // 2026-12-28: both FAPI servers replaced FCH block 3,586,681, first reporting one block less.
     @Test void aReplacedTipIsFollowedWithoutTheOperator() throws Exception {
-        for (Network n:Network.values()) {
+        for (Network n:List.of(Network.FCH,Network.BCH)) {
             var chains=new Chains();
             Path at=Files.createDirectories(dir.resolve(n.name()));
             try (var db=new Ledger(at.resolve("l.db"),LedgerTest.config(),true);

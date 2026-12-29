@@ -22,7 +22,10 @@ final class Relay {
 
     enum Action { PAY, REFUND, HOLD }
 
-    record Request(Network network, String order, Action action, String rawTx) {}
+    /** {@code deposit}: on DOGE, the order's payment as first mined, when the chain now holds it under another ID. */
+    record Request(Network network, String order, Action action, String rawTx, String deposit) {
+        Request(Network network, String order, Action action, String rawTx) { this(network,order,action,rawTx,null); }
+    }
 
     /** What the hall would relay: the transaction ID and the destination output's script. */
     record Checked(String txid, String destination, long amount) {}
@@ -30,16 +33,23 @@ final class Relay {
     interface Broadcaster { String send(Network network, String raw) throws Exception; }
 
     static Request parse(com.google.gson.JsonObject json) {
-        require(json.keySet().equals(Set.of("network","order","action","rawTx")),"Unexpected fields");
+        Set<String> fields=new HashSet<>(json.keySet());
+        boolean renamed=fields.remove("deposit");
+        require(fields.equals(Set.of("network","order","action","rawTx")),"Unexpected fields");
         for (String key:json.keySet())
             require(json.get(key).isJsonPrimitive() && json.getAsJsonPrimitive(key).isString(),"Expected strings");
-        String raw=json.get("rawTx").getAsString();
-        require(raw.matches("([0-9a-f]{2}){60,100000}"),"Invalid transaction hex");
+        String raw=hexTx(json.get("rawTx").getAsString());
         return new Request(Network.valueOf(json.get("network").getAsString()),json.get("order").getAsString(),
-                Action.valueOf(json.get("action").getAsString().toUpperCase(Locale.ROOT)),raw);
+                Action.valueOf(json.get("action").getAsString().toUpperCase(Locale.ROOT)),raw,
+                renamed?hexTx(json.get("deposit").getAsString()):null);
     }
 
-    /** A role's script on either chain: the watch config pairs each role's FCH and BCH addresses by key hash. */
+    private static String hexTx(String raw) {
+        require(raw.matches("([0-9a-f]{2}){60,100000}"),"Invalid transaction hex");
+        return raw;
+    }
+
+    /** A role's script on either chain: the watch config pairs each role's two addresses by key hash. */
     static String p2pkh(String fid) {
         return "76a914"+HexFormat.of().formatHex(KeyTools.addrToHash160(fid))+"88ac";
     }
@@ -48,7 +58,7 @@ final class Relay {
         require(order!=null && order.id().equals(r.order()),"Unknown order");
         Dealer dealer=config.dealer(order.sid());
         // A payment pays out on the other chain; a refund or hold returns on the deposit's.
-        Network expected=r.action()==Action.PAY?(order.network()==Network.FCH?Network.BCH:Network.FCH):order.network();
+        Network expected=r.action()==Action.PAY?(order.network()==Network.FCH?config.quote():Network.FCH):order.network();
         require(r.network()==expected,"Wrong chain for this settlement");
         Side roles=dealer.fch();
         String dealerScript=p2pkh(roles.dealer());
@@ -62,7 +72,9 @@ final class Relay {
             byte[] unlock=in.getScriptBytes();
             require(unlock.length>=36,"Unsupported unlocking script");
             int size=Byte.toUnsignedInt(unlock[0]);
-            require(size>=9 && size<=73 && unlock.length==size+35 && unlock[size+1]==33 && unlock[size]==0x41,
+            // ALL: with the fork ID on FCH and BCH, and the plain form on DOGE, which has none.
+            require(size>=9 && size<=73 && unlock.length==size+35 && unlock[size+1]==33
+                            && unlock[size]==(r.network()==Network.DOGE?0x01:0x41),
                     "Require one signature with fork ID and one compressed key per input");
             String key=HexFormat.of().formatHex(Arrays.copyOfRange(unlock,size+2,unlock.length));
             require(SignedSpend.script(key).equals(dealerScript),"An input is not signed by the dealer key");
@@ -77,7 +89,7 @@ final class Relay {
                 data++;
             } else {
                 require(out.script().matches("76a914[0-9a-f]{40}88ac")
-                        && out.amount()>=(r.network()==Network.FCH ? dealer.fch() : dealer.bch()).minOutput(),
+                        && out.amount()>=dealer.side(r.network()).minOutput(),
                         "Unsupported or dust output");
                 if (!out.script().equals(dealerScript)) payees.add(out);
             }

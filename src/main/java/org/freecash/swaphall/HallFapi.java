@@ -45,6 +45,11 @@ final class HallFapi implements AutoCloseable {
      */
     HallFapi(Config config, byte[] hallKey, int port, Path dataDir, HallHttp reads, FudpDelivery.Handler deliver,
              BooleanSupplier serving, String pricePerKB, LongSupplier fchTip, String upstreamUrl) throws Exception {
+        this(List.of(new SwapComponent.Pair(config, reads, deliver, serving)), hallKey, port, dataDir, pricePerKB, fchTip, upstreamUrl);
+    }
+    /** One hall, one key and one account for each of the {@code pairs} it serves. */
+    HallFapi(List<SwapComponent.Pair> pairs, byte[] hallKey, int port, Path dataDir, String pricePerKB,
+             LongSupplier fchTip, String upstreamUrl) throws Exception {
         require(hallKey.length == 32, "Invalid hall key");
         require(pricePerKB != null && pricePerKB.matches("0|0?\\.[0-9]{1,8}|[1-9][0-9]*(\\.[0-9]{1,8})?"), "Invalid price per KB");
         Files.createDirectories(dataDir);
@@ -61,7 +66,7 @@ final class HallFapi implements AutoCloseable {
         } else upstreamSession = null;
 
         Service service = new Service();
-        service.setId(config.hallId());
+        service.setId(pairs.get(0).config().hallId());
         service.setStdName("SwapHall");
         service.setType("FAPI@No1_NrC7");
         service.setDealerPubkey(java.util.HexFormat.of().formatHex(core.crypto.KeyTools.prikeyToPubkey(hallKey)));
@@ -71,7 +76,7 @@ final class HallFapi implements AutoCloseable {
         server = new FapiServer(service, null, null, new HallSettings(service, hallFid, dataDir.resolve("fapi"), upstream, fchTip));
         server.setFudpNode(node);
         server.initialize();
-        server.registerComponent(new SwapComponent(config, reads, deliver, serving));
+        server.registerComponent(new SwapComponent(pairs, System::currentTimeMillis));
         advertiser.set(server);
         node.setEventListener(server);
     }

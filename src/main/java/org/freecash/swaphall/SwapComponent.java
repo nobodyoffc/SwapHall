@@ -11,6 +11,7 @@ import fapi.service.FapiServer;
 
 import java.sql.SQLException;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -30,15 +31,20 @@ import static org.freecash.swaphall.Model.*;
  */
 final class SwapComponent implements FapiComponent {
     static final String TYPE = "SWAP_HALL@No1_NrC7";
-    static final Set<String> FREE = Set.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.status", "swap_hall.deliver");
+    static final Set<String> FREE = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.status", "swap_hall.deliver");
     /** The free reads anyone may make, rate-limited because nothing pays for them (FBSP2V4). */
-    static final Set<String> LIMITED = Set.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment");
+    static final Set<String> LIMITED = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment");
     static final int PER_PEER_PER_MINUTE = 60, ALL_PER_MINUTE = 600;
 
-    private final HallHttp reads;
-    private final FudpDelivery.Handler deliver;
-    private final BooleanSupplier serving;
-    private final Map<String, String> dealers = new HashMap<>();
+    /** One pair the hall serves, with its own ledger behind {@code reads}. */
+    record Pair(Config config, HallHttp reads, FudpDelivery.Handler deliver, BooleanSupplier serving) {}
+    private record Registered(String sid, Pair pair) {}
+
+    /** What a call without a pair means, as in FBSP2V4, when the hall serves it. */
+    static final String DEFAULT_PAIR = "FCH/BCH";
+    private final Map<String, Pair> pairs = new LinkedHashMap<>();
+    private final Map<String, Registered> dealers = new HashMap<>();
+    private final Map<String, Pair> bySid = new HashMap<>();
     private String hallFid;
     private final java.util.function.LongSupplier millis;
     private long minute = -1;
@@ -51,17 +57,40 @@ final class SwapComponent implements FapiComponent {
 
     SwapComponent(Config config, HallHttp reads, FudpDelivery.Handler deliver, BooleanSupplier serving,
                   java.util.function.LongSupplier millis) {
+        this(List.of(new Pair(config, reads, deliver, serving)), millis);
+    }
+
+    SwapComponent(List<Pair> served, java.util.function.LongSupplier millis) {
         this.millis = millis;
-        this.reads = reads;
-        this.deliver = deliver;
-        this.serving = serving;
-        for (Dealer d : config.dealers()) require(dealers.put(d.fch().dealer(), d.sid()) == null, "Duplicate dealer FID");
+        require(!served.isEmpty(), "No pair to serve");
+        for (Pair p : served) {
+            require(pairs.put(p.config().pair(), p) == null, "Duplicate pair");
+            for (Dealer d : p.config().dealers()) {
+                require(dealers.put(d.fch().dealer(), new Registered(d.sid(), p)) == null, "Duplicate dealer FID");
+                require(bySid.put(d.sid(), p) == null, "Duplicate dealer");
+            }
+        }
+    }
+
+    /** The pair a call names. Without one: the only pair whose other coin is {@code network}, else FCH/BCH, else the first. */
+    private Pair pair(JsonObject p, String network) {
+        if (p.has("pair")) {
+            Pair named = pairs.get(text(p, "pair"));
+            require(named != null, "Pair not served");
+            return named;
+        }
+        if (network != null && !network.equals("FCH")) {
+            Pair only = pairs.get("FCH/" + network);
+            require(only != null, "Pair not served");
+            return only;
+        }
+        return pairs.getOrDefault(DEFAULT_PAIR, pairs.values().iterator().next());
     }
 
     @Override public String getName() { return "SWAP_HALL"; }
 
     @Override public List<String> getApiList() {
-        return List.of("swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.history", "swap_hall.status", "swap_hall.deliver");
+        return List.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.history", "swap_hall.status", "swap_hall.deliver");
     }
 
     @Override public void initialize(FapiServer server) {
@@ -77,12 +106,18 @@ final class SwapComponent implements FapiComponent {
         try {
             JsonObject p = params(request);
             HallHttp.Response r = switch (request.getApi()) {
-                case "swap_hall.health" -> reads.answer("/health", null);
-                case "swap_hall.dealers" -> reads.answer("/dealers", null);
+                case "swap_hall.pairs" -> {
+                    var list = new java.util.ArrayList<Map<String, Object>>();
+                    for (var e : pairs.entrySet()) list.add(Map.of("pair", e.getKey(), "serving", e.getValue().serving().getAsBoolean(),
+                            "dealers", e.getValue().config().dealers().stream().map(Dealer::sid).toList()));
+                    yield new HallHttp.Response(200, Map.of("pairs", list));
+                }
+                case "swap_hall.health" -> pair(p, null).reads().answer("/health", null);
+                case "swap_hall.dealers" -> pair(p, null).reads().answer("/dealers", null);
                 case "swap_hall.payment" -> {
                     String network = text(p, "network"), txid = text(p, "txid");
-                    require(network.matches("FCH|BCH") && txid.matches("[0-9a-f]{64}"), "Invalid payment");
-                    yield reads.answer("/payments/" + network + "/" + txid, null);
+                    require(network.matches("FCH|BCH|DOGE") && txid.matches("[0-9a-f]{64}"), "Invalid payment");
+                    yield pair(p, network).reads().answer("/payments/" + network + "/" + txid, null);
                 }
                 case "swap_hall.history" -> {
                     String sid = text(p, "sid");
@@ -94,18 +129,19 @@ final class SwapComponent implements FapiComponent {
                         require(v.matches("[0-9]{1,19}"), "Invalid page");
                         q.append(q.length() == 0 ? "" : "&").append(k).append('=').append(v);
                     }
-                    yield reads.answer("/dealers/" + sid + "/history", q.length() == 0 ? null : q.toString());
+                    // A dealer of no pair here is unknown, whichever ledger is asked.
+                    yield bySid.getOrDefault(sid, pairs.values().iterator().next()).reads().answer("/dealers/" + sid + "/history", q.length() == 0 ? null : q.toString());
                 }
                 case "swap_hall.status" -> {
-                    String sid = dealers.get(peerId);
-                    yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
-                            : new HallHttp.Response(200, Map.of("sid", sid, "dealer", peerId,
-                                    "hall", String.valueOf(hallFid), "serving", serving.getAsBoolean()));
+                    Registered d = dealers.get(peerId);
+                    yield d == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
+                            : new HallHttp.Response(200, Map.of("sid", d.sid(), "dealer", peerId, "pair", d.pair().config().pair(),
+                                    "hall", String.valueOf(hallFid), "serving", d.pair().serving().getAsBoolean()));
                 }
                 case "swap_hall.deliver" -> {
-                    String sid = dealers.get(peerId);
-                    yield sid == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
-                            : deliver.deliver(sid, JSON.toJson(p).getBytes(UTF_8));
+                    Registered d = dealers.get(peerId);
+                    yield d == null ? new HallHttp.Response(403, Map.of("error", "Not a dealer of this hall"))
+                            : d.pair().deliver().deliver(d.sid(), JSON.toJson(p).getBytes(UTF_8));
                 }
                 default -> new HallHttp.Response(404, Map.of("error", "Unknown operation"));
             };

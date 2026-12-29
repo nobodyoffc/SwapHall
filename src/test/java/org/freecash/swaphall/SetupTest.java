@@ -79,7 +79,7 @@ class SetupTest {
         long n=1;
         for (String pub:List.of(DEALER,VAULT,RECOVERY)) {
             fch.put(fid(pub),n);
-            bch.put(Setup.cashAddr(fid(pub)),n++*100);
+            bch.put(RegistrationCheck.address(Network.BCH,fid(pub)),n++*100);
         }
         Dealer d=Setup.dealer(HALL,dealer(),fch,bch);
         assertEquals(new Side(fid(DEALER),fid(VAULT),fid(RECOVERY),1,2,3,30,1,546,2000),d.fch());
@@ -91,7 +91,7 @@ class SetupTest {
         assertEquals(c,Monitor.readWatch(dir));
 
         assertThrows(IllegalArgumentException.class,()->Setup.dealer(SID,dealer(),fch,bch),"another hall");
-        bch.remove(Setup.cashAddr(fid(VAULT)));
+        bch.remove(RegistrationCheck.address(Network.BCH,fid(VAULT)));
         assertThrows(IllegalArgumentException.class,()->Setup.dealer(HALL,dealer(),fch,bch),"a missing balance is never zero");
     }
 
@@ -134,7 +134,7 @@ class SetupTest {
         return b.append("00000000").toString();
     }
     @Test void bchBalanceFollowsFromHashedTransactionsBothSourcesName() throws Exception {
-        String address=Setup.cashAddr(fid(DEALER)), other=fid(VAULT);
+        String address=RegistrationCheck.address(Network.BCH,fid(DEALER)), other=fid(VAULT);
         String a=tx(digest("x"),0,fid(DEALER),1000,2000), idA=BlockProof.hash(HexFormat.of().parseHex(a));
         String b=tx(idA,0,other,900), idB=BlockProof.hash(HexFormat.of().parseHex(b));
         String c=tx(idA,1,other,1900), idC=BlockProof.hash(HexFormat.of().parseHex(c));

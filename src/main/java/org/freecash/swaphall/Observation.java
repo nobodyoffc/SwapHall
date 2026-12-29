@@ -17,6 +17,7 @@ final class Observation {
     }
 
     static boolean run(Config c,Path file,long fch,long bch) throws Exception {
+        require(c.quote()==Network.BCH,"This command reads the FCH/BCH pair only");
         for (Dealer d:c.dealers()) require(RegistrationCheck.pairedAddresses(d),"FCH and BCH role keys differ");
         long start=System.nanoTime();
         Map<String,Object> report=new LinkedHashMap<>();

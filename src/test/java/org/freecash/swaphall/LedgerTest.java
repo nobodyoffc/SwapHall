@@ -273,7 +273,7 @@ class LedgerTest {
             Tips scanned = scan(db).tips();
             List<Entry> entries = db.page(sid,0,100,false).entries();
             // The cutoff itself: its blocks hold payments and its round published events.
-            for (Network n : Network.values()) {
+            for (Network n : List.of(Network.FCH,Network.BCH)) {
                 Head tip = scanned.get(n), below = n == Network.FCH ? c.start().fch() : c.start().bch();
                 int count = (int)(tip.height()-below.height());
                 assertThrows(Fork.class,()->db.rollback(n,heads(below,branch(below,count,"other"))));

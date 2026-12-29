@@ -70,7 +70,7 @@ final class MonitorStore implements AutoCloseable {
             sample.executeUpdate();
             stats.setString(1,JSON.toJson(counts));
             stats.executeUpdate();
-            for (var trace:List.of(round.fch(),round.bch())) for (var p:trace.samples) {
+            for (var trace:round.traces()) for (var p:trace.samples) {
                 update.setString(1,p.name());
                 update.setInt(2,p.requests());
                 update.setLong(3,p.elapsedMs());

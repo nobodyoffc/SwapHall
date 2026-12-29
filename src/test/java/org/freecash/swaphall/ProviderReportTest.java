@@ -44,7 +44,7 @@ class ProviderReportTest {
         boolean freeze="FROZEN".equals(outcome);
         long retry=freeze?0:at+60;
         store.save(new MonitorStore.Totals(++index,0,0,0,at,0,retry,freeze),
-                new Monitor.Round(at-1,at,1000,outcome,fch,bch,null,retry));
+                new Monitor.Round(at-1,at,1000,outcome,fch,bch,null,retry,null));
     }
     void ok(MonitorStore store,long at,int ms) throws SQLException {
         add(store,at,"PROVIDERS_OK",trace(FCH,ms,0),trace(BCH,ms,0));

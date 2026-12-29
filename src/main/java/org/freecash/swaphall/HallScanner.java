@@ -7,12 +7,13 @@ import static org.freecash.swaphall.Model.*;
 public final class HallScanner {
     private final Ledger ledger;
     private final Source fch;
-    private final Source bch;
+    private final Source other;
 
-    public HallScanner(Ledger ledger, Source fch, Source bch) {
+    /** {@code other} reads the coin paired with FCH. */
+    public HallScanner(Ledger ledger, Source fch, Source other) {
         this.ledger = ledger;
         this.fch = fch;
-        this.bch = bch;
+        this.other = other;
     }
 
     /** Reuse the host's existing FUDP service session. Never boot a full FapiServer here. */
@@ -25,14 +26,15 @@ public final class HallScanner {
     }
 
     // A provider quota failure can be detected before any paid FAPI queries.
-    synchronized Status scan(boolean bchFirst) throws SQLException {
+    synchronized Status scan(boolean otherFirst) throws SQLException {
         Status start = ledger.status();
         if (start.coverage() == Coverage.FORK) return start;
         Tips tips = start.tips();
         try {
-            Window right=bchFirst ? read(bch,Network.BCH,tips.bch()) : null;
+            Network quote=tips.quote();
+            Window right=otherFirst ? read(other,quote,tips.get(quote)) : null;
             Window left=read(fch,Network.FCH,tips.fch());
-            if (!bchFirst) right=read(bch,Network.BCH,tips.bch());
+            if (!otherFirst) right=read(other,quote,tips.get(quote));
             ledger.commit(tips,left,right);
         } catch (Exception e) {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();

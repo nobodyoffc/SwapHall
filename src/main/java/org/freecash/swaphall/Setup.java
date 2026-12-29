@@ -29,8 +29,11 @@ final class Setup {
     private Setup() {}
     /** FBSP1V3, the dealer rules this hall checks. A service may list later versions beside it. */
     static final String DEALER_DID="0f7de57eea08886f0b5e008158b6045b688e44876e8f189ee9f07ab71aead414";
+    /** The dealer rules a pair needs. DOGE needs FBSP1V5, which is a draft: null until it is published and frozen. */
+    static String dealerDid(Network quote) { return quote==Network.BCH?DEALER_DID:null; }
     /** How far behind the lower tip a new hall starts: each chain's own reorganization protection. */
-    static final int FCH_MARGIN=30, BCH_MARGIN=10;
+    static final int FCH_MARGIN=30, BCH_MARGIN=10, DOGE_MARGIN=120;
+    static int margin(Network n) { return switch (n) { case FCH -> FCH_MARGIN; case BCH -> BCH_MARGIN; case DOGE -> DOGE_MARGIN; }; }
     private static final Gson PRETTY=new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     private static final List<String> SERVERS=List.copyOf(new TreeSet<>(ReadSession.FAPI.keySet()));
 
@@ -91,9 +94,9 @@ final class Setup {
     }
 
     /** One dealer as it goes into hall.json, from its published service and the balances at the start. */
-    static Dealer dealer(String hallSid,Service s,Map<String,Long> fch,Map<String,Long> bch) {
+    static Dealer dealer(String hallSid,Service s,Map<String,Long> fch,Map<String,Long> other) {
         JsonObject p=params(s);
-        require(JSON.toJson(List.of("FCH","BCH")).equals(JSON.toJson(p.get("pair"))),"Unsupported pair of dealer "+s.getId());
+        Network quote=quote(s);
         require(hallSid.equals(text(p,"swapHallId")),"Dealer "+s.getId()+" names another hall");
         String vault=KeyTools.pubkeyToFchAddr(text(p,"vaultPubkey")), recovery=KeyTools.pubkeyToFchAddr(text(p,"recoveryPubkey"));
         JsonObject limits=p.getAsJsonObject("limits");
@@ -101,7 +104,17 @@ final class Setup {
         List<String> roles=List.of(s.getDealer(),vault,recovery);
         return new Dealer(s.getId(),s.getOwner(),hallSid,s.getLastTxId(),(int)units(p,"swapFee"),(int)units(p,"hallFee"),
                 side(roles,limits.getAsJsonObject("FCH"),fch),
-                side(roles.stream().map(Setup::cashAddr).toList(),limits.getAsJsonObject("BCH"),bch));
+                quote==Network.BCH?side(addresses(quote,roles),limits.getAsJsonObject("BCH"),other):null,
+                quote==Network.DOGE?side(addresses(quote,roles),limits.getAsJsonObject("DOGE"),other):null);
+    }
+    private static List<String> addresses(Network n,List<String> fids) {
+        return fids.stream().map(f->RegistrationCheck.address(n,f)).toList();
+    }
+    /** The coin a dealer pairs with FCH. */
+    static Network quote(Service s) {
+        String pair=JSON.toJson(params(s).get("pair"));
+        for (Network n:List.of(Network.BCH,Network.DOGE)) if (JSON.toJson(List.of("FCH",n.name())).equals(pair)) return n;
+        throw new IllegalArgumentException("Unsupported pair of dealer "+s.getId());
     }
     private static Side side(List<String> roles,JsonObject l,Map<String,Long> balances) {
         require(l!=null && l.keySet().equals(ServiceHistory.LIMIT_FIELDS),"Missing or extra asset limits");
@@ -110,7 +123,6 @@ final class Setup {
                 balances.get(roles.get(2)),Math.toIntExact(units(l,"confirmations")),units(l,"feeRate"),
                 units(l,"minOutput"),Math.toIntExact(units(l,"exposureBps")));
     }
-    static String cashAddr(String fid) { return KeyTools.hash160ToBchBech32Addr(KeyTools.addrToHash160(fid)); }
     static List<String> roles(Service s) {
         JsonObject p=params(s);
         return List.of(s.getDealer(),KeyTools.pubkeyToFchAddr(text(p,"vaultPubkey")),
@@ -182,19 +194,27 @@ final class Setup {
             if (h>0 && h<=height) other.put(tx.get("txid").getAsString(),h);
         }
         require(ids.equals(other),"The BCH sources disagree on the history of "+address);
+        String script="76a914"+HexFormat.of().formatHex(BchHistory.hash160(address))+"88ac";
+        return balance(electrum,ids.keySet(),script,true);
+    }
+    /** A DOGE address's balance as of a block, from the history both operators name. */
+    static long dogeBalance(BchElectrum a,BchElectrum b,String address,long height) throws Exception {
+        var ids=DogeHistory.history(a,address,0,height);
+        require(ids.equals(DogeHistory.history(b,address,0,height)),"The DOGE operators disagree on the history of "+address);
+        return balance(a,ids.keySet(),DogeHistory.script(address),false);
+    }
+    /** What a script holds after the given transactions, each checked by its hash. */
+    private static long balance(Get electrum,Set<String> ids,String script,boolean tokens) throws Exception {
         Map<String,Long> coins=new HashMap<>();
         Set<String> spent=new HashSet<>();
-        for (String id:ids.keySet()) {
-            require(hex(id),"Invalid BCH transaction ID");
+        for (String id:ids) {
+            require(hex(id),"Invalid transaction ID");
             byte[] raw=HexFormat.of().parseHex(electrum.read(ELECTRUM+"tx/"+id).get("hex").getAsString());
-            require(id.equals(BlockProof.hash(raw)),"BCH transaction ID and bytes differ");
-            var tx=BchRawTx.parse(raw);
+            require(id.equals(BlockProof.hash(raw)),"Transaction ID and bytes differ");
+            var tx=RawTx.parse(raw,tokens);
             for (var in:tx.inputs()) spent.add(in.id()+":"+in.index());
-            for (int i=0;i<tx.outputs().size();i++) {
-                var out=tx.outputs().get(i);
-                if (out.script().matches("76a914[0-9a-f]{40}88ac") && address.equals(KeyTools.hash160ToBchBech32Addr(
-                        HexFormat.of().parseHex(out.script().substring(6,46))))) coins.put(id+":"+i,out.units());
-            }
+            for (int i=0;i<tx.outputs().size();i++)
+                if (tx.outputs().get(i).script().equals(script)) coins.put(id+":"+i,tx.outputs().get(i).units());
         }
         long sum=0;
         for (var c:coins.entrySet()) if (!spent.contains(c.getKey())) sum=Math.addExact(sum,c.getValue());
@@ -203,16 +223,19 @@ final class Setup {
 
     // --- the commands
 
-    /** {@code --setup configDir HALL_SID DEALER_SID[,DEALER_SID] [FCH_HEIGHT BCH_HEIGHT]} */
+    /**
+     * {@code --setup configDir HALL_SID DEALER_SID[,DEALER_SID] [FCH_HEIGHT OTHER_HEIGHT]}. The dealers of one
+     * call have one pair. The hall's first pair goes into hall.json, a second one into hall-doge.json or hall-bch.json.
+     */
     static void run(String[] args) throws Exception {
-        Path dir=Path.of(args[1]), file=dir.resolve("hall.json"), settings=dir.resolve("monitor.json"), key=dir.resolve("hall.key");
+        Path dir=Path.of(args[1]), settings=dir.resolve("monitor.json"), key=dir.resolve("hall.key");
         String hallSid=args[2];
         List<String> sids=List.of(args[3].split(","));
         require(hex(hallSid) && sids.stream().allMatch(Model::hex) && Set.copyOf(sids).size()==sids.size(),
                 "Give the hall's SID and the dealers' SIDs as 64 lowercase hex digits");
-        require(!Files.exists(file),file+" exists already. This command never replaces a hall's configuration");
         Files.createDirectories(dir);
-        try (ReadSession session=new ReadSession(); BchElectrum electrum=electrum()) {
+        Network first=firstPair(dir);
+        try (ReadSession session=new ReadSession()) {
             List<FapiClient> registries=new ArrayList<>();
             List<ReadSession.Metered> readers=new ArrayList<>();
             for (String host:SERVERS) {
@@ -228,18 +251,26 @@ final class Setup {
             if (Files.exists(key)) require(hall.fid().equals(keyFid(key)),
                     key+" is not the key your hall publishes. Its FID is "+keyFid(key)+", the published dealer is "+hall.fid());
 
-            Http actor=new Http(0,20+3*sids.size(),0);
+            Set<Network> quotes=new HashSet<>();
+            for (String sid:sids) quotes.add(quote(service(records,sid)));
+            require(quotes.size()==1,"Set up one pair at a time: these dealers have different pairs");
+            Network quote=quotes.iterator().next();
+            String did=dealerDid(quote);
+            require(did!=null,"FCH/"+quote+" needs FBSP1V5, which isn't published yet");
+            Path file=dir.resolve("hall.json");
+            if (first!=null && first!=quote) file=dir.resolve("hall-"+quote.key()+".json");
+            require(!Files.exists(file),file+" exists already. This command never replaces a hall's configuration");
+
+          try (Other chain=quote==Network.BCH?new BchSetup(sids.size()):new DogeSetup()) {
             List<Block> tips=new ArrayList<>();
             for (FapiClient c:registries) tips.add(new UpstreamChainSource(()->c,"SwapHall setup").bestBlock());
             long fchTip=Math.min(tips.get(0).getHeight(),tips.get(1).getHeight());
-            long bchTip=Math.min(number(electrum.read(BchElectrum.TIP),"height"),
-                    number(actor.read(ACTOR+"blockchain/getBlockchainInfo"),"blocks"));
+            long otherTip=chain.tip();
             long fch=args.length==6?Long.parseLong(args[4]):fchTip-FCH_MARGIN;
-            long bch=args.length==6?Long.parseLong(args[5]):bchTip-BCH_MARGIN;
-            require(fch>0 && fch<=fchTip-FCH_MARGIN && bch>0 && bch<=bchTip-BCH_MARGIN,
-                    "Start at least "+FCH_MARGIN+" FCH and "+BCH_MARGIN+" BCH blocks behind the tips");
-            Tips start=new Tips(MonitorSources.fchHeads(fch,fch).get(0),
-                    MonitorSources.bchHeads(ELECTRUM,electrum,actor,bch,bch).get(0));
+            long other=args.length==6?Long.parseLong(args[5]):otherTip-margin(quote);
+            require(fch>0 && fch<=fchTip-FCH_MARGIN && other>0 && other<=otherTip-margin(quote),
+                    "Start at least "+FCH_MARGIN+" FCH and "+margin(quote)+" "+quote+" blocks behind the tips");
+            Tips start=Tips.of(MonitorSources.fchHeads(fch,fch).get(0),quote,chain.head(other));
 
             List<Dealer> dealers=new ArrayList<>();
             for (String sid:sids) {
@@ -251,12 +282,12 @@ final class Setup {
                 List<Map<String,Coin>> coins=new ArrayList<>();
                 for (var c:readers) coins.add(coins(new FapiSource(()->c,500,null).search(c,constants.IndicesNames.CASH,
                         constants.FieldNames.BIRTH_HEIGHT,0,fch,fids,Cash.class),fids,fch));
-                Map<String,Long> fchUnits=balances(coins.get(0),coins.get(1),roles), bchUnits=new HashMap<>();
-                for (String fid:roles) bchUnits.put(cashAddr(fid),bchBalance(electrum,actor,cashAddr(fid),bch));
-                Dealer d=dealer(hallSid,s,fchUnits,bchUnits);
+                Map<String,Long> fchUnits=balances(coins.get(0),coins.get(1),roles), otherUnits=new HashMap<>();
+                for (String a:addresses(quote,roles)) otherUnits.put(a,chain.balance(a,other));
+                Dealer d=dealer(hallSid,s,fchUnits,otherUnits);
                 for (int i=0;i<2;i++) {
                     Freer master=registries.get(i).getFreer(s.getDealer());
-                    var result=RegistrationCheck.compare(d,DEALER_DID,records.get(i).get(sid),master);
+                    var result=RegistrationCheck.compare(d,did,records.get(i).get(sid),master);
                     require(result==RegistrationCheck.Result.CURRENT_FIELDS_MATCH,
                             "Dealer "+sid+" is not ready for this hall: "+result+" on "+SERVERS.get(i)
                             +". It must be active, follow FBSP1V3, list this hall in services and have its owner as master");
@@ -268,13 +299,51 @@ final class Setup {
             // The coins were read by height: the start blocks must still be the same ones.
             require(start.fch().equals(MonitorSources.fchHeads(fch,fch).get(0)),"The FCH start block changed. Run this again");
             Files.writeString(file,PRETTY.toJson(config)+"\n",StandardOpenOption.CREATE_NEW);
-            Monitor.readWatch(dir);
+            Monitor.readPairs(dir);
             if (!Files.exists(settings)) Files.writeString(settings,
                     "{\"mode\":\"WATCH\",\"intervalSeconds\":60,\"bchIntervalSeconds\":120,\"port\":8787}\n",StandardOpenOption.CREATE_NEW);
             boolean watch=Monitor.readSettings(dir).mode()==Monitor.Mode.WATCH;
             print(hall,config,Files.exists(key));
             System.out.println("Written: "+file+(watch?"":". Set \"mode\" to \"WATCH\" in "+settings));
+          }
         }
+    }
+    /** The pair already in hall.json, or null. A file that can't be read, or a second pair, is never touched. */
+    private static Network firstPair(Path dir) {
+        if (!Files.exists(dir.resolve("hall.json"))) return null;
+        try {
+            var pairs=Monitor.readPairs(dir);
+            require(pairs.size()==1,"This hall already has two pairs. This command never replaces a hall's configuration");
+            return pairs.get("").quote();
+        } catch (IllegalArgumentException e) { throw e; }
+        catch (Exception e) { throw new IllegalArgumentException(dir.resolve("hall.json")+" exists and can't be read. It is left as it is"); }
+    }
+    /** The two sources of the coin paired with FCH. */
+    private interface Other extends AutoCloseable {
+        long tip() throws Exception;
+        Head head(long height) throws Exception;
+        long balance(String address,long height) throws Exception;
+        @Override void close();
+    }
+    private static final class BchSetup implements Other {
+        final BchElectrum electrum=electrum();
+        final Http actor;
+        BchSetup(int dealers) { actor=new Http(0,20+3*dealers,0); }
+        public long tip() throws Exception {
+            return Math.min(number(electrum.read(BchElectrum.TIP),"height"),
+                    number(actor.read(ACTOR+"blockchain/getBlockchainInfo"),"blocks"));
+        }
+        public Head head(long h) throws Exception { return MonitorSources.bchHeads(ELECTRUM,electrum,actor,h,h).get(0); }
+        public long balance(String a,long h) throws Exception { return bchBalance(electrum,actor,a,h); }
+        public void close() { electrum.close(); }
+    }
+    private static final class DogeSetup implements Other {
+        final BchElectrum a=DogeHistory.open(MonitorSources.dogeOperators().get(0),5000),
+                b=DogeHistory.open(MonitorSources.dogeOperators().get(1),5000);
+        public long tip() throws Exception { return Math.min(DogeHistory.tip(a).height(),DogeHistory.tip(b).height()); }
+        public Head head(long h) throws Exception { return MonitorSources.agreed(DogeHistory.heads(a,h,h),DogeHistory.heads(b,h,h)).get(0); }
+        public long balance(String address,long h) throws Exception { return dogeBalance(a,b,address,h); }
+        public void close() { a.close(); b.close(); }
     }
     private static Service service(List<Map<String,Service>> records,String sid) {
         return agreed(records.stream().map(r->r.get(sid)).toList(),"service "+sid);
@@ -286,10 +355,10 @@ final class Setup {
     private static void print(Hall hall,Config c,boolean key) {
         System.out.println("Hall "+hall.sid()+"\n  owner "+hall.owner()+", key "+hall.fid()+(key?" (matches hall.key)":" (no hall.key here to compare)")
                 +"\n  address "+hall.url());
-        System.out.println("Starts after FCH block "+c.start().fch().height()+" and BCH block "+c.start().bch().height());
+        System.out.println("Starts after FCH block "+c.start().fch().height()+" and "+c.quote()+" block "+c.start().get(c.quote()).height());
         for (Dealer d:c.dealers()) {
             System.out.println("Dealer "+d.sid()+"\n  owner "+d.owner()+", terms "+d.revision());
-            for (Network n:Network.values()) for (Role r:Role.values())
+            for (Network n:c.networks()) for (Role r:Role.values())
                 System.out.println("  "+n+" "+r.name().toLowerCase(Locale.ROOT)+" "+d.side(n).address(r)+" "
                         +java.math.BigDecimal.valueOf(d.side(n).opening(r),8).toPlainString());
         }

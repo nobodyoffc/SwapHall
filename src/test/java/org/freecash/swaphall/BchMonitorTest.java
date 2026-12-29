@@ -275,7 +275,7 @@ class BchMonitorTest {
             var legacy=new Trace();
             legacy.issue="READ_FAILED_IllegalArgumentException";
             db.save(new MonitorStore.Totals(1,1,0,0,0,1,now, false),
-                    new Monitor.Round(now-361,now-360,1000,"PAUSED",new Trace(),legacy,null,now));
+                    new Monitor.Round(now-361,now-360,1000,"PAUSED",new Trace(),legacy,null,now,null));
             // Use the original journal shape, with no operations key.
             try(var old=java.sql.DriverManager.getConnection("jdbc:sqlite:"+options.path());var sql=old.createStatement()) {
                 sql.execute("UPDATE samples SET body=json_remove(body,'$.fch.operations','$.bch.operations')");
