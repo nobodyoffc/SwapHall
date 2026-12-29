@@ -42,7 +42,22 @@ class ChainViewTest {
         return new ChainView.Settings(digest("service"), DEALER, null, null,
                 Map.of("FCH", digest("sweep fch"), "BCH", digest("sweep bch")),
                 Map.of("FCH", 1_000L, "BCH", 2_000L),
-                Map.of("fchOwner", 0L, "fchHall", 0L, "bchOwner", 0L, "bchHall", 0L), 20, 5);
+                Map.of("fchOwner", 0L, "fchHall", 0L, "bchOwner", 0L, "bchHall", 0L), 20, 5, null);
+    }
+
+    @Test void leavesOutWhatCameUpToTheStart() {
+        ChainView.Settings s = settings();
+        var fch = chain(Network.FCH, true);
+        long first = fch.positions().get(0).height();
+        long later = fch.positions().stream().filter(a -> a.height() > first).count();
+        var from = new ChainView.Settings(s.sid(), s.dealerKey(), null, null, s.sweep(), s.vault(), s.fees(), 20, 5, Map.of("FCH", first, "BCH", 1_000_000L));
+        JsonObject all = ChainView.build(s, fch, chain(Network.BCH, true)), some = ChainView.build(from, fch, chain(Network.BCH, true));
+        for (String k : List.of("credits", "transfers")) for (JsonElement e : some.getAsJsonArray(k)) {
+            assertTrue(all.getAsJsonArray(k).contains(e));
+            assertTrue(e.toString().contains("FCH"), "BCH had not started");
+            assertTrue(e.getAsJsonObject().get("confirmations").getAsInt() < 140 - first + 1);
+        }
+        assertEquals(later > 0, some.getAsJsonArray("credits").size() + some.getAsJsonArray("transfers").size() > 0);
     }
 
     @Test void listsEveryDealerCreditAndSpendWithItsDepth() {

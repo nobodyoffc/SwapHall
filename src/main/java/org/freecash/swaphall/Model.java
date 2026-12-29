@@ -63,7 +63,13 @@ public final class Model {
 
     public record Side(String dealer, String vault, String recovery, long openingDealer,
                        long openingVault, long openingRecovery, int confirmations, long feeRate,
-                       long minOutput, int exposureBps, List<Previous> previous) {
+                       long minOutput, int exposureBps, List<Previous> previous, Long start) {
+        /** {@code start}: the block after which payments are swaps, as the dealer publishes it (FBSP1V5); null without one. */
+        public Side(String dealer, String vault, String recovery, long openingDealer, long openingVault,
+                    long openingRecovery, int confirmations, long feeRate, long minOutput, int exposureBps, List<Previous> previous) {
+            this(dealer, vault, recovery, openingDealer, openingVault, openingRecovery, confirmations, feeRate,
+                    minOutput, exposureBps, previous, null);
+        }
         public Side(String dealer, String vault, String recovery, long openingDealer, long openingVault,
                     long openingRecovery, int confirmations, long feeRate, long minOutput, int exposureBps) {
             this(dealer, vault, recovery, openingDealer, openingVault, openingRecovery, confirmations, feeRate,
@@ -77,6 +83,7 @@ public final class Model {
                     && confirmations > 0, "Invalid side");
             require(feeRate > 0 && minOutput > 0 && exposureBps > 0 && exposureBps <= 10_000,
                     "Invalid published limits");
+            require(start == null || start > 0, "Invalid start height");
             fee(Network.DOGE, feeRate, 1, 2); // The largest charge must fit.
             Math.addExact(openingDealer, openingVault);
         }
@@ -91,6 +98,8 @@ public final class Model {
         public long refundFee(Network n) { return fee(n, feeRate, 1, 1); }
         /** Charged on a payout: one input, the customer's output, change and the reference. */
         public long payoutFee(Network n) { return fee(n, feeRate, 1, 2); }
+        /** Whether a block is at or before the published start: its payments are the owner's funding. */
+        boolean beforeStart(long height) { return start != null && height <= start; }
         /** Earlier dealer addresses, oldest first. */
         public List<Previous> previousDealers() { return previous == null ? List.of() : previous; }
         String address(Role role) {
@@ -121,6 +130,7 @@ public final class Model {
             require(swapBps >= 0 && hallBps >= 0 && (long)swapBps + hallBps < 10_000, "Invalid fees");
             Objects.requireNonNull(fch);
             require((bch == null) != (doge == null), "One pair has exactly two sides");
+            require((fch.start() == null) == ((bch != null ? bch : doge).start() == null), "A start needs both chains");
         }
         public Network quote() { return bch != null ? Network.BCH : Network.DOGE; }
         public Side side(Network network) {

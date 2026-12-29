@@ -34,7 +34,7 @@ Make ordinary wallet sends sufficient, keep the dealer's signing key on the phon
 
 ### Roles and registration
 
-The owner signs an unchanged FEIP5V3 Service publication of type `SWAP_DEALER@No1_NrC7`. The publish transaction ID is `dealerSid`. Set `dealer`, `dealerPubkey` and `services` in the standard fields. Include the named hall in `services`. Require the dealer's FEIP6 master to equal the owner before activation. This declaration is permanent. Check for conflicts before signing. Never include a private key in either publication.
+The owner signs an unchanged FEIP5V3 Service publication of type `SWAP_DEALER@No1_NrC7`. The publish transaction ID is `dealerSid`. Set `dealer`, `dealerPubkey` and `services` in the standard fields. Include the named hall in `services`. Require the dealer's FEIP6 master to equal the owner before activation. With a [start height](#start-heights) it may follow the publication. This declaration is permanent. Check for conflicts before signing. Never include a private key in either publication.
 
 ### Service parameters
 
@@ -53,6 +53,7 @@ SwapDealer defines the following proposed fields in FEIP5 `data.params`. Rates a
 | `maxExecutionDelaySec` | Published maximum time to commit a swap, including ordinary payments during an outage. Proposed unit is whole seconds. |
 | `feeThresholds` | Proposed positive thresholds in base units by beneficiary and asset |
 | `limits` | Per asset: confirmations, fee rate, minimum output and exposure share. See [published asset limits](#published-asset-limits). |
+| `start` | Optional. One block height per asset of the pair, as decimal strings, such as `{"FCH":"3600000","DOGE":"6540000"}`. Only payments in later blocks are swaps. See [start heights](#start-heights). |
 
 Bind beneficiaries to the verified dealer and hall service owners, with their payout destinations authenticated under those identities. A public payment hint cannot change the beneficiary.
 
@@ -70,6 +71,26 @@ Keep the stable `dealerSid` and identify the applicable configuration by the tra
 - **Other input networks, proposed convention.** Use the latest accepted revision in Freecash chain order whose block timestamp is at or before the input's inclusion block timestamp. This gives FCH priority on a tie, matching the proposed ordering convention. Do not use the timestamp of a later confirmation block.
 
 Record the input block and the Freecash history checked for the decision. [Block clocks](https://developer.bitcoin.org/reference/block_chain.html) cannot prove real-time ordering across chains. If history is incomplete or an apparent later change with an earlier timestamp conflicts with a saved decision, flag the case for reconciliation. Recheck any affected terms and signed transfers on a reorganization. Never automatically reprice a committed swap or issue a replacement payment. See [trial cases](service-vectors.json).
+
+### Start heights
+
+A service that publishes `start` begins at the end of those blocks, one on each chain. This lets the owner register the dealer key, fund the dealer and make tests first, and lets a key with a history serve a new dealer.
+
+- **Up to the start block**, included, no payment to the dealer address is a swap and none is owed anything under this service. What the dealer and vault addresses hold at the end of that block is the opening reserve, whoever sent it.
+- **After the start block**, every external payment to the dealer address is a swap request, as in [direct payment](#direct-payment).
+- **Without `start`**, swaps begin with the service's publication: on FCH after its block position, on the other chain from its block time on.
+
+The dealer, its hall, a wallet, an auditor and a ledger rebuilt from the chains all apply the same start.
+
+The owner sets it under these rules. A verifier rejects a service that breaks one:
+
+1. `start` comes with the `publish` operation, and names exactly the two assets of the pair. The service names this document in `protocolDids`. An update can't add it to a service published without it or remove it. Restarting a running service is not defined in this version.
+2. It is in the future when published. The FCH height is above the block of the publication. On the other chain, each of the 11 blocks ending with the start block has a later timestamp than the publication's block. The median time rule then keeps every later block's timestamp above the publication's, so terms always exist for a swap.
+3. An update can only postpone it, and only before it is reached on both chains: neither height gets lower, the update is in an FCH block below the earlier FCH start, and the earlier start block of the other chain has a later timestamp than the update's block. The new heights again satisfy rule 2, measured from the update. Every other update repeats `start` unchanged.
+
+**A key with a history.** A dealer or vault key that another SwapDealer service has named may be used again only when that service had the same pair, is closed, and was last changed below the new FCH start. Its settled and unsettled orders stay under the old service. A payment therefore belongs to one service at most. Avoid a dealer key that people already pay for other reasons: after the start, each such payment is swapped.
+
+**Wallets** must not pay a dealer before its start is reached on the paying chain with the published `confirmations`, since an earlier payment is the owner's money. Show the start with the terms.
 
 ### Network fees
 
@@ -187,7 +208,7 @@ MyCoins should finalize coin selection and ordering before showing the payout an
 
 V1 requires a compatible third-party wallet to determine settlement using only canonical blockchain data. No MyCoins storage, hall history, quote, dealer API, notification or private receipt is required. The hall remains mandatory for dealer operations. Ordinary wallets can still send without implementing this reader.
 
-1. Starting with the input network, transaction ID and dealer credit, resolve the unique historical FEIP5 service on Freecash by matching its derived dealer address and input asset. Verify the [applicable revision](#service-updates), pair, dealer key, asset definitions and published confirmation policies. Use the historical registration even after replacement or delisting. Require a unique mapping. Never pick the newest service when records conflict.
+1. Starting with the input network, transaction ID and dealer credit, resolve the unique historical FEIP5 service on Freecash by matching its derived dealer address and input asset. A payment up to a service's [start heights](#start-heights) is not a swap under that service. Verify the [applicable revision](#service-updates), pair, dealer key, asset definitions and published confirmation policies. Use the historical registration even after replacement or delisting. Require a unique mapping. Never pick the newest service when records conflict.
 2. Verify the deposit and its current canonical depth. Derive expected destinations under the [input rules](#payment-identity-and-recipient) wherever possible. Compute the `pay`, `hold` and `refund` references locally from the same original order ID. Resolve the historical dealer and Recovery keys from the service revision at deposit inclusion.
 3. Scan the dealer on the output network for a payout. On the input network scan the dealer for a direct refund or transfer to Recovery and the registered Recovery address for an owner's refund. Include historical spends, full signed transactions and relevant token receipts. Check both networks for competing outcomes. A hint can narrow a search but cannot prove completeness.
 4. Verify the reference, authorized signer for that action, network, actual asset or contract, recipient, successful positive transfer, canonical inclusion and confirmation depth. For the Recovery path require both links described in [Recovery](#recovery). A refund must equal the original confirmed input less the original [refund fee](#network-fees). Report the actual amount and transaction ID. Ignore spoofed senders, reverted transfers and unrelated tokens as settlement evidence. Flag an authorized transfer with a wrong amount or a provably wrong destination as disputed.
@@ -372,7 +393,7 @@ The dealer controls the funds until payout. Identity, a whitelist and a successf
 | 2026-12-24 | The signer's minimum output on FCH is 546, as on BCH: a 546-unit FCH output was relayed and mined (tx `1d3b5434…af59`, block 3,580,473). |
 | 2026-12-24 | FBSP1V2. Drop `refundFee`, `minInput` and `payoutFee`. Each chain publishes `feeRate` and `minOutput`. The customer pays the fee of a one-input transaction at `feeRate`, reference included (260 bytes for a refund, 294 for a payout); the dealer pays for any further inputs. No minimum input: a payout below `minOutput` is refunded. Dust is a refund below `minOutput`. A refund spends only its deposit and has no change. Supersedes [FBSP1V1](FBSP1V1_SwapDealer.md). |
 | 2026-12-25 | FBSP1V3. Dust is decided last: a payment is swapped if it can be, refunded if not, and forfeited only when its refund would also be below `minOutput`. A payment below the dust cutoff is swapped when its payout reaches `minOutput`. Supersedes [FBSP1V2](FBSP1V2_SwapDealer.md). |
-| 2026-12-29 | FBSP1V5. The pair can be FCH/DOGE: DOGE's input size, trial limits and protection depth, and one payment under several transaction IDs. A cancelled payout is signed again only with a coin the old one also spends, or once the lost deposit can't return. This corrects FBSP1V4, which let it be signed from any coins after a wait and could pay a customer twice. Supersedes [FBSP1V4](FBSP1V4_SwapDealer.md). |
+| 2026-12-29 | FBSP1V5. The pair can be FCH/DOGE: DOGE's input size, trial limits and protection depth, and one payment under several transaction IDs. A cancelled payout is signed again only with a coin the old one also spends, or once the lost deposit can't return. This corrects FBSP1V4, which let it be signed from any coins after a wait and could pay a customer twice. A service can publish `start`, the blocks after which payments are swaps. Supersedes [FBSP1V4](FBSP1V4_SwapDealer.md). |
 | 2026-12-29 | FBSP1V4. The owner settles a reorganization's losses and restarts after half the swap confirmations, by writing the loss down or filling it with new vault money. A deposit mined again keeps its order; a written-down one is held outside the price until the owner adds it. A cancelled payout is signed again only after the full protection depth. The dealer no longer publishes the deficit separately: the chains show it. Supersedes [FBSP1V3](FBSP1V3_SwapDealer.md). |
 
 ## Related protocols

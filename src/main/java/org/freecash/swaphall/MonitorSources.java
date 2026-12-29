@@ -164,6 +164,15 @@ final class MonitorSources {
             return heads;
         });
     }
+    /** The times of consecutive BCH blocks that both usual sources agree on. */
+    static List<Long> bchTimes(String firstRoot,Get first,Get actor,long from,long to) throws Exception {
+        return BchProviders.verified(firstRoot,url->url.startsWith(ACTOR)?actor.read(url):first.read(url),p->{
+            require(!p.chair(),"Both usual BCH sources are needed");
+            List<Long> times=new ArrayList<>();
+            for (long h=from;h<=to;h++) times.add(BchHistory.checkedBlock(p,h,Set.of(),new HashMap<>()).time());
+            return times;
+        });
+    }
     static final int DOGE_WINDOWS=5;
     /** Requests per operator and round: headers, six addresses in each window, and the payments found. */
     static final int DOGE_QUERIES=1500;

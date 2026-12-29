@@ -291,6 +291,26 @@ class DogePairTest {
     }
     static Window quiet(Head at) { return new Window(at,at,List.of()); }
 
+    @Test void aPaymentUpToThePublishedStartIsTheOwnersFundingAndTheNextOneASwap() throws Exception {
+        Config was=config(new Head(50,digest("doge start")));
+        Dealer d=was.dealers().get(0);
+        java.util.function.BiFunction<Side,Long,Side> at=(x,h)->new Side(x.dealer(),x.vault(),x.recovery(),x.openingDealer(),x.openingVault(),
+                x.openingRecovery(),x.confirmations(),x.feeRate(),x.minOutput(),x.exposureBps(),null,h);
+        Config config=new Config(was.hallId(),was.allowedOwners(),was.start(),List.of(new Dealer(d.sid(),d.owner(),d.swapHallId(),d.revision(),
+                d.swapBps(),d.hallBps(),at.apply(d.fch(),FCH_START.height()+1),null,at.apply(d.doge(),50L))));
+        try (var db=new Ledger(dir.resolve("start.db"),config,true)) {
+            Head f1=new Head(FCH_START.height()+1,digest("s1")), f2=new Head(f1.height()+1,digest("s2")), d1=new Head(51,digest("d1"));
+            long before=db.listings().get(0).fch().dealer();
+            var fch=new Window(FCH_START,f2,List.of(
+                    new Frame(f1,FCH_START.hash(),1000,List.of(new Movement(digest("funding"),1,List.of(),List.of(new Leg(0,fid(DEALER),700_000))))),
+                    new Frame(f2,f1.hash(),1060,List.of(new Movement(digest("swap"),1,List.of(),List.of(new Leg(0,fid(DEALER),800_000)))))));
+            db.commit(db.status().tips(),fch,new Window(was.start().doge(),d1,List.of(new Frame(d1,was.start().doge().hash(),1000,List.of()))));
+            assertEquals(Kind.DONATION,db.payments(Network.FCH,digest("funding")).get(0).event().kind());
+            assertEquals(Kind.PAYMENT,db.payments(Network.FCH,digest("swap")).get(0).event().kind());
+            assertEquals(before+1_500_000,db.listings().get(0).fch().dealer(),"both count in the reserve");
+        }
+    }
+
     @Test void theLedgerHoldsAnFchDogePairAndNamesOnlyItsChains() throws Exception {
         Chain c=chain();
         Head start=c.tip();

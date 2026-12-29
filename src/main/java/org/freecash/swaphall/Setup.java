@@ -30,7 +30,7 @@ final class Setup {
     /** FBSP1V3, the dealer rules this hall checks. A service may list later versions beside it. */
     static final String DEALER_DID="0f7de57eea08886f0b5e008158b6045b688e44876e8f189ee9f07ab71aead414";
     /** FBSP1V5: the first dealer rules that include FCH/DOGE. */
-    static final String DEALER_V5_DID="585e623e2d3e00aa53bdb94ee409ae6281879bc08a5530e615b177946c9680d0";
+    static final String DEALER_V5_DID="1e11f20604ca62e7e5690b3a7c58845d6f106921a4cdb66ce9d3f673f39e14b8";
     /** The dealer rules a pair needs. */
     static String dealerDid(Network quote) { return quote==Network.BCH?DEALER_DID:DEALER_V5_DID; }
     /** How far behind the lower tip a new hall starts: each chain's own reorganization protection. */
@@ -105,9 +105,9 @@ final class Setup {
         require(limits!=null,"No limits published by dealer "+s.getId());
         List<String> roles=List.of(s.getDealer(),vault,recovery);
         return new Dealer(s.getId(),s.getOwner(),hallSid,s.getLastTxId(),(int)units(p,"swapFee"),(int)units(p,"hallFee"),
-                side(roles,limits.getAsJsonObject("FCH"),fch),
-                quote==Network.BCH?side(addresses(quote,roles),limits.getAsJsonObject("BCH"),other):null,
-                quote==Network.DOGE?side(addresses(quote,roles),limits.getAsJsonObject("DOGE"),other):null);
+                side(roles,limits.getAsJsonObject("FCH"),fch,start(s,Network.FCH)),
+                quote==Network.BCH?side(addresses(quote,roles),limits.getAsJsonObject("BCH"),other,start(s,quote)):null,
+                quote==Network.DOGE?side(addresses(quote,roles),limits.getAsJsonObject("DOGE"),other,start(s,quote)):null);
     }
     private static List<String> addresses(Network n,List<String> fids) {
         return fids.stream().map(f->RegistrationCheck.address(n,f)).toList();
@@ -118,12 +118,80 @@ final class Setup {
         for (Network n:List.of(Network.BCH,Network.DOGE)) if (JSON.toJson(List.of("FCH",n.name())).equals(pair)) return n;
         throw new IllegalArgumentException("Unsupported pair of dealer "+s.getId());
     }
-    private static Side side(List<String> roles,JsonObject l,Map<String,Long> balances) {
+    /** The block after which the dealer's payments are swaps on a chain (FBSP1V5, "Start heights"), or null. */
+    static Long start(Service s,Network n) {
+        JsonObject p=params(s);
+        if (!p.has("start")) return null;
+        require(p.get("start").isJsonObject() && p.getAsJsonObject("start").keySet().equals(Set.of("FCH",quote(s).name()))
+                && p.has("protocolDids") && p.getAsJsonArray("protocolDids").contains(new JsonPrimitive(DEALER_V5_DID)),
+                "Unsupported start published by dealer "+s.getId());
+        return units(p.getAsJsonObject("start"),n.name());
+    }
+    /** The block a hall reads from: never after a dealer's start, or it would miss that dealer's first payments. */
+    static long from(long latest,List<Service> dealers,Network n) {
+        long from=latest;
+        for (Service s:dealers) { Long at=start(s,n); if (at!=null) from=Math.min(from,at); }
+        return from;
+    }
+    /** The times of consecutive blocks of the coin paired with FCH, which both its sources agree on. */
+    interface Times { List<Long> read(long from,long to) throws Exception; }
+
+    /** Every publication and update of a service, oldest first, as one FAPI server reports them. */
+    private static List<data.feipData.ServiceHistory> history(FapiClient c,String sid) {
+        var q=new data.apipData.Fcdsl();
+        q.setEntity(constants.IndicesNames.SERVICE_HISTORY);
+        q.addNewQuery().addNewTerms().addNewFields("sid").addNewValues(sid);
+        q.addSort(constants.FieldNames.HEIGHT,constants.Values.ASC);
+        q.addSort("index",constants.Values.ASC);
+        q.addSize(500);
+        FapiResponse r=c.query("base.search",q);
+        require(r!=null && Integer.valueOf(fapi.FapiCode.SUCCESS).equals(r.getCode()) && r.getTotal()!=null,"No history of service "+sid);
+        List<data.feipData.ServiceHistory> h=utils.ObjectUtils.objectToList(r.getData(),data.feipData.ServiceHistory.class);
+        require(h!=null && h.size()==r.getTotal() && h.size()<500,"Incomplete history of service "+sid);
+        return h;
+    }
+
+    /**
+     * Refuses a dealer whose start heights were set or changed against FBSP1V5 ("Start heights"): they come
+     * with the publication, lie in the future when published, and are only ever postponed before they are reached.
+     */
+    static void checkStart(Service current,List<data.feipData.ServiceHistory> history,Network quote,long tip,Times times) throws Exception {
+        String bad="Dealer "+current.getId()+" broke the rules for its start heights: ";
+        long[] start=null;
+        String owner=null;
+        for (var h:history) {
+            boolean first="publish".equals(h.getOp());
+            if (first) { require(owner==null,bad+"published twice"); owner=h.getSigner(); }
+            else if (!"update".equals(h.getOp())) continue;
+            if (owner==null || !owner.equals(h.getSigner())) continue;
+            require(h.getHeight()!=null && h.getTime()!=null,bad+"a revision without its block");
+            Service revision=new Service();
+            revision.setId(current.getId()); revision.setParams(h.getParams());
+            Long fch=h.getParams()==null?null:start(revision,Network.FCH), other=fch==null?null:start(revision,quote);
+            if (first) {
+                if (fch==null) continue;
+            } else {
+                require((start==null)==(fch==null),bad+"an update adds or drops it");
+                if (fch==null || start[0]==fch && start[1]==other) continue;
+                require(fch>=start[0] && other>=start[1] && h.getHeight()<start[0],bad+"changed other than by postponing it in time");
+                if (start[1]<=tip) require(times.read(start[1],start[1]).get(0)>h.getTime(),bad+"postponed after "+quote+" had reached it");
+            }
+            require(fch>h.getHeight() && other>=11,bad+"it was not in the future");
+            // Later blocks are later still. The median time rule keeps a payment's block from looking older than the terms.
+            if (other<=tip) for (long t:times.read(other-10,other)) require(t>h.getTime(),bad+"it came less than 11 "+quote+" blocks after its publication");
+            start=new long[]{fch,other};
+        }
+        require(owner!=null,"No publication of dealer "+current.getId());
+        require(Objects.equals(start==null?null:start[0],start(current,Network.FCH))
+                && Objects.equals(start==null?null:start[1],start(current,quote)),bad+"its history and its current record differ");
+    }
+
+    private static Side side(List<String> roles,JsonObject l,Map<String,Long> balances,Long start) {
         require(l!=null && l.keySet().equals(ServiceHistory.LIMIT_FIELDS),"Missing or extra asset limits");
         for (String a:roles) require(balances.containsKey(a),"No opening balance for "+a);
         return new Side(roles.get(0),roles.get(1),roles.get(2),balances.get(roles.get(0)),balances.get(roles.get(1)),
                 balances.get(roles.get(2)),Math.toIntExact(units(l,"confirmations")),units(l,"feeRate"),
-                units(l,"minOutput"),Math.toIntExact(units(l,"exposureBps")));
+                units(l,"minOutput"),Math.toIntExact(units(l,"exposureBps")),null,start);
     }
     static List<String> roles(Service s) {
         JsonObject p=params(s);
@@ -265,10 +333,18 @@ final class Setup {
           try (Other chain=quote==Network.BCH?new BchSetup(sids.size()):new DogeSetup()) {
             List<Block> tips=new ArrayList<>();
             for (FapiClient c:registries) tips.add(new UpstreamChainSource(()->c,"SwapHall setup").bestBlock());
+            for (String sid:sids) {
+                var one=history(registries.get(0),sid);
+                require(JSON.toJson(one).equals(JSON.toJson(history(registries.get(1),sid))),"The FAPI servers disagree on the history of dealer "+sid);
+                checkStart(service(records,sid),one,quote,chain.tip(),chain::times);
+            }
             long fchTip=Math.min(tips.get(0).getHeight(),tips.get(1).getHeight());
             long otherTip=chain.tip();
-            long fch=args.length==6?Long.parseLong(args[4]):fchTip-FCH_MARGIN;
-            long other=args.length==6?Long.parseLong(args[5]):otherTip-margin(quote);
+            List<Service> published=sids.stream().map(sid->service(records,sid)).toList();
+            long fch=args.length==6?Long.parseLong(args[4]):from(fchTip-FCH_MARGIN,published,Network.FCH);
+            long other=args.length==6?Long.parseLong(args[5]):from(otherTip-margin(quote),published,quote);
+            require(from(fch,published,Network.FCH)==fch && from(other,published,quote)==other,
+                    "Start at or before the dealers' published start heights, or their first payments would be missed");
             require(fch>0 && fch<=fchTip-FCH_MARGIN && other>0 && other<=otherTip-margin(quote),
                     "Start at least "+FCH_MARGIN+" FCH and "+margin(quote)+" "+quote+" blocks behind the tips");
             Tips start=Tips.of(MonitorSources.fchHeads(fch,fch).get(0),quote,chain.head(other));
@@ -324,18 +400,20 @@ final class Setup {
         long tip() throws Exception;
         Head head(long height) throws Exception;
         long balance(String address,long height) throws Exception;
+        List<Long> times(long from,long to) throws Exception;
         @Override void close();
     }
     private static final class BchSetup implements Other {
         final BchElectrum electrum=electrum();
         final Http actor;
-        BchSetup(int dealers) { actor=new Http(0,20+3*dealers,0); }
+        BchSetup(int dealers) { actor=new Http(0,20+40*dealers,0); }
         public long tip() throws Exception {
             return Math.min(number(electrum.read(BchElectrum.TIP),"height"),
                     number(actor.read(ACTOR+"blockchain/getBlockchainInfo"),"blocks"));
         }
         public Head head(long h) throws Exception { return MonitorSources.bchHeads(ELECTRUM,electrum,actor,h,h).get(0); }
         public long balance(String a,long h) throws Exception { return bchBalance(electrum,actor,a,h); }
+        public List<Long> times(long from,long to) throws Exception { return MonitorSources.bchTimes(ELECTRUM,electrum,actor,from,to); }
         public void close() { electrum.close(); }
     }
     private static final class DogeSetup implements Other {
@@ -344,6 +422,11 @@ final class Setup {
         public long tip() throws Exception { return Math.min(DogeHistory.tip(a).height(),DogeHistory.tip(b).height()); }
         public Head head(long h) throws Exception { return MonitorSources.agreed(DogeHistory.heads(a,h,h),DogeHistory.heads(b,h,h)).get(0); }
         public long balance(String address,long h) throws Exception { return dogeBalance(a,b,address,h); }
+        public List<Long> times(long from,long to) throws Exception {
+            var one=DogeHistory.headers(a,from,to);
+            require(one.equals(DogeHistory.headers(b,from,to)),"The DOGE operators disagree on blocks "+from+" to "+to);
+            return one.stream().map(BlockProof.RawHeader::time).toList();
+        }
         public void close() { a.close(); b.close(); }
     }
     private static Service service(List<Map<String,Service>> records,String sid) {

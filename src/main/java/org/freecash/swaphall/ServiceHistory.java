@@ -32,7 +32,7 @@ final class ServiceHistory {
         }
     }
     record Terms(String revision,String dealer,String vault,String recovery,int swapBps,int hallBps,
-                 long maxExecutionDelaySec,Side fch,Side bch) {
+                 long maxExecutionDelaySec,Side fch,Side bch,Long fchStart,Long bchStart) {
         Side side(Network n) { return n==Network.FCH ? fch : bch; }
     }
     record Notice(At at,String author,boolean master,JsonObject data) {}
@@ -96,6 +96,7 @@ final class ServiceHistory {
                 case "publish" -> {
                     check(terms==null && at.id().equals(policy.sid()) && !data.has("sid"),"Invalid publication");
                     terms=terms(policy,at,data);
+                    check(terms.fchStart==null || terms.fchStart>at.height(),"Start height not in the future");
                     active=true;
                 }
                 case "update" -> {
@@ -104,6 +105,9 @@ final class ServiceHistory {
                     Terms next=terms(policy,at,data);
                     need(next.dealer.equals(terms.dealer) && next.vault.equals(terms.vault)
                             && next.recovery.equals(terms.recovery),"Key migration requires historical review");
+                    // Whether it was postponed in time needs the other chain's blocks: Setup.checkStart.
+                    need(Objects.equals(next.fchStart,terms.fchStart) && Objects.equals(next.bchStart,terms.bchStart),
+                            "Changed start height requires review");
                     terms=next;
                 }
                 case "stop","recover","close" -> {
@@ -116,6 +120,8 @@ final class ServiceHistory {
             }
         }
         need(terms!=null,"No supported service publication at inclusion");
+        Long start=deposit.network()==Network.FCH ? terms.fchStart : terms.bchStart;
+        need(start==null || deposit.height()>start,"Paid before the dealer's published start: not a swap");
         need(active && !closed,"Service inactive at inclusion");
         need(masters.containsKey(terms.dealer),"Missing dealer master declaration");
         check(policy.owner().equals(masters.get(terms.dealer)),"Dealer master mismatch");
@@ -161,7 +167,14 @@ final class ServiceHistory {
         check((long)swap+hall<10000 && delay>0,"Invalid published fees or execution delay");
         JsonObject limits=p.getAsJsonObject("limits");
         need(limits!=null && limits.keySet().equals(Set.of("FCH","BCH")),"Incomplete asset terms");
-        return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,side(limits,"FCH"),side(limits,"BCH"));
+        return new Terms(at.id(),dealer,vault,recovery,swap,hall,delay,side(limits,"FCH"),side(limits,"BCH"),
+                start(p,"FCH"),start(p,"BCH"));
+    }
+    static Long start(JsonObject p,String code) {
+        if (!p.has("start")) return null;
+        need(p.get("start").isJsonObject() && p.getAsJsonObject("start").keySet().equals(Set.of("FCH","BCH"))
+                && protocolDids(p).contains(Setup.DEALER_V5_DID),"Unsupported published start");
+        return units(p.getAsJsonObject("start"),code);
     }
     /** The published {@code protocolDids}: a non-empty array of distinct 64-hex document DIDs. */
     static List<String> protocolDids(JsonObject p) {

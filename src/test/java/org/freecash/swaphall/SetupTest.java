@@ -95,6 +95,63 @@ class SetupTest {
         assertThrows(IllegalArgumentException.class,()->Setup.dealer(HALL,dealer(),fch,bch),"a missing balance is never zero");
     }
 
+    private static data.feipData.ServiceHistory revision(String op,long height,Map<String,String> start) {
+        var h=new data.feipData.ServiceHistory();
+        h.setOp(op); h.setHeight(height); h.setTime(height*60); h.setSigner("owner");
+        var p=new HashMap<String,Object>(Map.of("pair",List.of("FCH","BCH"),"protocolDids",List.of(Setup.DEALER_V5_DID)));
+        if (start!=null) p.put("start",start);
+        h.setParams(p);
+        return h;
+    }
+    private static Map<String,String> at(long fch,long bch) { return Map.of("FCH",""+fch,"BCH",""+bch); }
+    private static void check(long tip,data.feipData.ServiceHistory... h) throws Exception {
+        Service s=new Service();
+        s.setId(SID); s.setParams(h[h.length-1].getParams());
+        // Both chains' blocks of one height have the same time.
+        Setup.checkStart(s,List.of(h),Network.BCH,tip,(from,to)->java.util.stream.LongStream.rangeClosed(from,to).map(x->x*60).boxed().toList());
+    }
+    @Test void aStartIsOnlySetInAdvanceAndPostponedBeforeItIsReached() throws Exception {
+        check(500,revision("publish",100,null),revision("update",200,null));
+        check(500,revision("publish",100,at(150,111)));
+        check(500,revision("publish",100,at(150,160)),revision("update",149,at(170,160)),revision("update",300,at(170,160)));
+        var rate=revision("rate",400,null);
+        rate.setSigner("someone");
+        check(500,rate,revision("publish",100,at(150,160)));
+        List<data.feipData.ServiceHistory[]> bad=List.of(
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(100,160))},
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(150,110))},
+                new data.feipData.ServiceHistory[]{revision("publish",100,null),revision("update",120,at(150,160))},
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(150,160)),revision("update",120,null)},
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(150,160)),revision("update",120,at(149,160))},
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(150,160)),revision("update",150,at(170,180))},
+                new data.feipData.ServiceHistory[]{revision("publish",100,at(300,160)),revision("update",170,at(300,200))});
+        for (int i=0;i<bad.size();i++) {
+            var h=bad.get(i);
+            assertThrows(IllegalArgumentException.class,()->check(500,h),"case "+i);
+        }
+    }
+    @Test void theHallReadsFromTheDealersStartAndWatchesIt() throws Exception {
+        Service s=dealer();
+        var p=new HashMap<String,Object>((Map<String,Object>)s.getParams());
+        p.put("start",at(1000,2000));
+        s.setParams(p);
+        assertThrows(IllegalArgumentException.class,()->Setup.start(s,Network.FCH),"only FBSP1V5 has starts");
+        p.put("protocolDids",List.of(Setup.DEALER_DID,Setup.DEALER_V5_DID));
+        assertEquals(1000L,Setup.start(s,Network.FCH));
+        assertEquals(1000,Setup.from(1500,List.of(dealer(),s),Network.FCH));
+        assertEquals(900,Setup.from(900,List.of(s),Network.FCH),"a start still to come");
+        assertEquals(2000,Setup.from(2500,List.of(s),Network.BCH));
+        Map<String,Long> fch=new HashMap<>(), bch=new HashMap<>();
+        for (String pub:List.of(DEALER,VAULT,RECOVERY)) { fch.put(fid(pub),1L); bch.put(RegistrationCheck.address(Network.BCH,fid(pub)),1L); }
+        Dealer d=Setup.dealer(HALL,s,fch,bch);
+        assertEquals(List.of(1000L,2000L),List.of(d.fch().start(),d.bch().start()));
+        Config c=new Config(HALL,List.of("owner"),new Tips(new Head(5,digest("f")),new Head(6,digest("b"))),List.of(d));
+        Files.writeString(dir.resolve("hall.json"),JSON.toJson(c));
+        assertEquals(c,Monitor.readWatch(dir));
+        // A dealer without one is written, and bound to its database, exactly as before.
+        assertFalse(JSON.toJson(Setup.dealer(HALL,dealer(),fch,bch)).contains("start"));
+    }
+
     private static Cash cash(String id,int index,String owner,long value,long born,Long spent) {
         Cash c=new Cash();
         c.setBirthTxId(digest(id)); c.setBirthIndex(index); c.setOwner(owner); c.setValue(value);

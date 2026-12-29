@@ -53,10 +53,20 @@ public final class RegistrationCheck {
                 || !matchesFid(params.get("vaultPubkey"),d.fch().vault())
                 || !matchesFid(params.get("recoveryPubkey"),d.fch().recovery())
                 || !pairedAddresses(d)
+                || !startMatches(params,d)
                 || !(params.get("limits") instanceof Map<?,?> limits) || limits.size() != 2
                 || !limitsMatch(limits.get("FCH"),d.fch()) || !limitsMatch(limits.get(d.quote().name()),d.side(d.quote())))
             return Result.MISMATCH;
         return Result.CURRENT_FIELDS_MATCH;
+    }
+
+    // The published start, or its absence, is the watched one. Only a service naming FBSP1V5 has one.
+    private static boolean startMatches(Map<?,?> params, Dealer d) {
+        Side other = d.side(d.quote());
+        if (!params.containsKey("start")) return d.fch().start() == null && other.start() == null;
+        return params.get("start") instanceof Map<?,?> s && s.size() == 2 && d.fch().start() != null && other.start() != null
+                && params.get("protocolDids") instanceof List<?> dids && dids.contains(Setup.DEALER_V5_DID)
+                && Long.toString(d.fch().start()).equals(s.get("FCH")) && Long.toString(other.start()).equals(s.get(d.quote().name()));
     }
 
     // The published asset limits, as decimal strings, equal the watched side's.

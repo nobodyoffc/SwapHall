@@ -54,6 +54,27 @@ class EvidenceAuditTest {
         assertEquals(digest("update"),select(POLICY,at(FCH,106,1,"late"),List.of(MASTER,PUB,UPDATE,rating)).revision());
     }
 
+    private static Notice started(Notice n,long fch,long bch) {
+        Notice out=new Notice(n.at(),n.author(),false,n.data().deepCopy());
+        var p=out.data().getAsJsonObject("params");
+        p.add("protocolDids",JSON.toJsonTree(List.of(DID,Setup.DEALER_V5_DID)));
+        p.add("start",JSON.toJsonTree(Map.of("FCH",""+fch,"BCH",""+bch)));
+        return out;
+    }
+    @Test void aPaymentUpToThePublishedStartIsNoOrder() {
+        var history=List.of(MASTER,started(PUB,103,104),started(UPDATE,103,104));
+        assertThrows(Missing.class,()->select(POLICY,at(FCH,103,9,"last before"),history));
+        assertEquals(SID,select(POLICY,at(FCH,104,1,"first after"),history).revision());
+        assertThrows(Missing.class,()->select(POLICY,at(BCH,104,9,"last before"),history));
+        assertEquals(digest("update"),select(POLICY,at(BCH,105,1,"first after"),history).revision());
+        assertThrows(Conflict.class,()->select(POLICY,DEPOSIT,List.of(MASTER,started(PUB,100,104))),"not in the future");
+        assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,started(PUB,102,102),started(UPDATE,103,102))));
+        assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,PUB,started(UPDATE,103,104))));
+        Notice early=started(PUB,103,104);
+        early.data().getAsJsonObject("params").add("protocolDids",JSON.toJsonTree(List.of(DID)));
+        assertThrows(Missing.class,()->select(POLICY,DEPOSIT,List.of(MASTER,early)));
+    }
+
     @Test void validatesOpReturnAndRefusesDuplicateFeeKeys() {
         byte[] payload=JSON.toJson(Map.of("type","FEIP","sn","5","ver","3","data",PUB.data())).getBytes(UTF_8);
         String wire="6a4d"+String.format("%02x%02x",payload.length%256,payload.length/256)

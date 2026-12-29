@@ -214,6 +214,8 @@ public final class Ledger implements AutoCloseable {
                     // A payment to an earlier dealer address after its sweep: the new key never settles it.
                     else if (w.afterSweep(block.height())) kind = Kind.REVIEW;
                     else if (w.role() == Role.VAULT) kind = Kind.DONATION;
+                    // Up to the published start, money reaching the dealer is its owner's funding, never a swap.
+                    else if (w.role() == Role.DEALER && side.beforeStart(block.height())) kind = Kind.DONATION;
                     else if (w.role() == Role.RECOVERY || tx.outputs().size() != 1) kind = Kind.REVIEW;
                     else kind = Kind.PAYMENT;
                     String id = sid + "|" + n + "|" + tx.txid() + "|" + leg.index();

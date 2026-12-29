@@ -28,11 +28,14 @@ import static org.freecash.swaphall.SignedSpend.*;
  */
 final class ChainView {
     record Settings(String sid, String dealerKey, Range fch, Range bch, Map<String,String> sweep,
-                    Map<String,Long> vault, Map<String,Long> fees, Integer swapBps, Integer hallBps) {
+                    Map<String,Long> vault, Map<String,Long> fees, Integer swapBps, Integer hallBps,
+                    Map<String,Long> start) {
+        /** {@code start}: the service's published start heights, or null without one. */
         Settings {
             need(hex(sid) && dealerKey != null && dealerKey.matches("0[23][0-9a-f]{64}") && sweep != null
                     && vault != null && fees != null && swapBps != null && hallBps != null,
                     "Missing chain view settings");
+            need(start == null || start.keySet().equals(Set.of("FCH", "BCH")) && start.values().stream().noneMatch(Objects::isNull), "A start needs both chains");
         }
     }
 
@@ -136,6 +139,8 @@ final class ChainView {
         String script = SignedSpend.script(s.dealerKey());
         byte[] key = HexFormat.of().parseHex(s.dealerKey());
         for (At at : chain.positions()) {
+            // Up to the start nothing is this service's order or settlement.
+            if (s.start() != null && at.height() <= s.start().get(chain.network().name())) continue;
             if (at.position() == 0) continue;   // the block reward pays no dealer and spends no coin
             var tx = SignedSpend.decode(at.id(), chain.raw().get(at.id()));
             boolean spends = false;

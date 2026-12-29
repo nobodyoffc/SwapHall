@@ -41,6 +41,20 @@ class RegistrationCheckTest {
         f.setMaster("another");
         assertEquals(Result.MISMATCH,compare(d,did,s,f));
         f.setMaster(d.owner());
+        // A published start must be the watched one, on both chains, under FBSP1V5.
+        params.put("start",Map.of("FCH","100","BCH","200"));
+        assertEquals(Result.MISMATCH,compare(d,did,s,f));
+        Side fs=new Side(side.dealer(),side.vault(),side.recovery(),0,0,0,30,1,546,2000,null,100L),
+                bs=new Side(bitcoinCash.dealer(),bitcoinCash.vault(),bitcoinCash.recovery(),0,0,0,10,1,546,2000,null,200L);
+        Dealer started=new Dealer(d.sid(),d.owner(),d.swapHallId(),d.revision(),20,5,fs,bs);
+        assertEquals(Result.MISMATCH,compare(started,did,s,f));
+        params.put("protocolDids",List.of(did,Setup.DEALER_V5_DID));
+        assertEquals(Result.CURRENT_FIELDS_MATCH,compare(started,did,s,f));
+        params.put("start",Map.of("FCH","100","BCH","201"));
+        assertEquals(Result.MISMATCH,compare(started,did,s,f));
+        params.remove("start");
+        assertEquals(Result.MISMATCH,compare(started,did,s,f));
+        assertThrows(IllegalArgumentException.class,()->new Dealer(d.sid(),d.owner(),d.swapHallId(),d.revision(),20,5,fs,bitcoinCash));
         s.setActive(false);
         assertEquals(Result.INACTIVE,compare(d,did,s,f));
         s.setActive(true);

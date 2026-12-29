@@ -257,6 +257,8 @@ final class Monitor implements AutoCloseable {
             for (String asset:List.of("fch",other)) {
                 var side=dealer.getAsJsonObject(asset);
                 Set<String> fields=new HashSet<>(side.keySet());
+                if (fields.remove("start")) require(side.get("start").isJsonPrimitive() && side.getAsJsonPrimitive("start").isNumber(),
+                        "The start height must be a number");
                 if (fields.remove("previous")) {
                     require(side.get("previous").isJsonArray() && !side.getAsJsonArray("previous").isEmpty(),
                             "Previous dealer addresses must be a list");
