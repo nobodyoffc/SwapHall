@@ -53,7 +53,11 @@ final class ReadSession implements AutoCloseable {
 
     /** A pinned server for the registration review: one service and one identity read per dealer, unmetered. */
     FapiClient registry(String url) throws IOException {
-        Pin pin = pin(url);
+        return open(url,pin(url));
+    }
+
+    /** A FAPI server at any address, which must answer under the identity its owner published. */
+    FapiClient open(String url,Pin pin) throws IOException {
         FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
         if (connected == null) throw new IOException("FUDP handshake failed");
         requireIdentity(pin,connected.getServiceSid(),connected.getServicePeerId());

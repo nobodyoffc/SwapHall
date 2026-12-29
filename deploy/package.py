@@ -78,7 +78,7 @@ with zipfile.ZipFile(report) as z:
     assert "Main-Class: org.freecash.swaphall.ProviderReport" in header
     assert header.split("Class-Path: ")[1].splitlines()[0].split() == libs
 files = {"swaphall.jar":main, "swaphall-report.jar":report, "README.md":project/"README.md"}
-for name in ("install-user.sh","swaphall-monitor.service","UBUNTU.md"):
+for name in ("install-user.sh","swaphall-monitor.service","UBUNTU.md","REFERENCE.md"):
     files[name]=project/"deploy"/name
 for name in ("monitor.json","hall.json","fch.json","bch.json","ordering-vectors.json"):
     files["examples/"+name]=project/"examples"/name
@@ -97,7 +97,7 @@ with tarfile.open(archive,"w:gz",compresslevel=3) as bundle:
         assert path.is_file() and not path.is_symlink()
         raw=path.read_bytes()
         if name=="README.md":
-            raw=raw.replace(b"(deploy/UBUNTU.md)",b"(UBUNTU.md)")
+            raw=raw.replace(b"(deploy/",b"(")
         checks.append(hashlib.sha256(raw).hexdigest()+"  "+name+"\n")
         put(name,raw)
     checks.append(hashlib.sha256(build_json).hexdigest()+"  BUILD.json\n")

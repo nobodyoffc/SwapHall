@@ -1,6 +1,8 @@
 # SwapHall
 
-Standalone Java 17 and Maven project for the SwapHall observation service. The initial pair is FCH/BCH. Every mode keeps trading disabled. There is no wallet key input or transaction relay.
+Standalone Java 17 and Maven project for the SwapHall observation service. The initial pair is FCH/BCH. It never signs a transaction and takes no wallet key. A deployed hall can relay payouts its dealers signed, when its operator turns that on.
+
+**To run your own hall, follow the [Ubuntu guide](deploy/UBUNTU.md).** The [reference](deploy/REFERENCE.md) has the details. The rest of this page is for developers.
 
 ## Continuous monitoring
 

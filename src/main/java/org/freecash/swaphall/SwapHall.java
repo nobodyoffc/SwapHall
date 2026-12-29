@@ -29,6 +29,20 @@ public final class SwapHall {
             Monitor.start(Path.of(args[1]),Path.of(args[2]),args[0].equals("--monitor-once"));
             return;
         }
+        if (args.length==2 && "--new-hall-key".equals(args[0])) {
+            Setup.newKey(Path.of(args[1]));
+            return;
+        }
+        if ((args.length==4 || args.length==6) && "--setup".equals(args[0])) {
+            try { Setup.run(args); }
+            catch (Exception e) {
+                System.err.println("Nothing usable was prepared: "+(e.getMessage()==null?e.toString():e.getMessage()));
+                System.exit(1);
+            }
+            System.exit(0);
+        }
+        if (args.length==2 && "--check-hall".equals(args[0]))
+            System.exit(Setup.check(args[1])?0:1);
         if (args.length==5 && "--chain-view".equals(args[0])) {
             ChainView.run(args);
             return;
@@ -76,6 +90,9 @@ public final class SwapHall {
         }
         boolean replay = args.length > 0 && args[0].equals("--serve-observations");
         if (args.length < 3 || args.length > 4 || !(replay || args[0].equals("--once") || args[0].equals("--serve"))) {
+            System.err.println("       java -jar target/swaphall.jar --new-hall-key configDir/hall.key");
+            System.err.println("       java -jar target/swaphall.jar --setup configDir HALL_SID DEALER_SID[,DEALER_SID] [FCH_HEIGHT BCH_HEIGHT]");
+            System.err.println("       java -jar target/swaphall.jar --check-hall HALL_SID");
             System.err.println("       java -jar target/swaphall.jar --report --help");
             System.err.println("       java -jar target/swaphall.jar --monitor|--monitor-once configDir dataDir");
             System.err.println("       java -jar target/swaphall.jar --serve-observations configDir data/watch.db [port]");

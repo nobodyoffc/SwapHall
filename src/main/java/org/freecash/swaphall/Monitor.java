@@ -346,7 +346,11 @@ final class Monitor implements AutoCloseable {
         });
         try (var http=new HallHttp(ledger,settings.port(),tokens,Clock.systemUTC(),this::health)) {
             Runtime.getRuntime().addShutdownHook(hook);
-            if ("on".equals(System.getenv("SWAPHALL_RELAY")))
+            boolean relay="on".equals(System.getenv("SWAPHALL_RELAY"));
+            String servers=System.getenv("ELECTRUM_SERVERS");
+            // BCH is broadcast through Electrum only: without it, the first BCH payout would fail.
+            require(!relay || servers!=null && !servers.isBlank(),"SWAPHALL_RELAY=on needs ELECTRUM_SERVERS (for example, default)");
+            if (relay)
                 http.enableRelay(Monitor::broadcast,data.resolve("relays.jsonl"));
             AutoCloseable fudp=fudpDelivery(http,data);
             http.start();
