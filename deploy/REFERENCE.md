@@ -121,6 +121,10 @@ learns from the pinned upstream `fapi.cid.cash`. The dealer's `swap_hall.status`
 
 SQLite runs its library from Java's temporary directory. If the server's `/tmp` is mounted `noexec`, that fails. The service uses `~/swaphall-monitor/tmp` instead. For commands you run yourself, such as the reports, add `-Djava.io.tmpdir="$HOME/swaphall-monitor/tmp"` before `-jar`.
 
+### "Start request repeated too quickly"
+
+The service allows four starts in ten minutes, to stop a crash loop. After several restarts of your own, run `systemctl --user reset-failed swaphall-monitor`, then start it again.
+
 ### Permission denied under /run/user/0
 
 This path belongs to root. An account switch can leave a stale user session. Log in directly as the intended service user over SSH. Leave the permissions under /run/user alone. The installer selects the effective UID's runtime directory and checks the user manager before installing the unit.

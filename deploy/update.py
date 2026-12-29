@@ -38,6 +38,9 @@ def digest(path):
 
 
 def service(action):
+    if action == "start":
+        # Deliberate restarts must not run into the unit's limit on repeated starts.
+        subprocess.run(["systemctl", "--user", "reset-failed", UNIT], check=False, timeout=70)
     subprocess.run(["systemctl", "--user", action, UNIT], check=True, timeout=70)
 
 
