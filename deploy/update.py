@@ -133,9 +133,9 @@ def run(args):
             lines = [line for line in (BASE/"SHA256SUMS").read_text().splitlines() if line[66:] not in replaced]
             lines += [digest(stage/name)+"  "+name for name in replaced if (stage/name).is_file()]
             (stage/"SHA256SUMS").write_text("\n".join(lines)+"\n")
-        subprocess.run(["/usr/bin/java","-jar",stage/"swaphall.jar","--check-monitor",BASE/"config"],check=True)
+        subprocess.run(["/usr/bin/java",f"-Djava.io.tmpdir={stage}","-jar",stage/"swaphall.jar","--check-monitor",BASE/"config"],check=True)
         if (stage/"swaphall-report.jar").exists() and (BASE/"data"/(mode.lower()+"-metrics.db")).is_file():
-            report = ["/usr/bin/java","-jar",stage/"swaphall-report.jar","--data",BASE/"data","--hours","1","--json"]
+            report = ["/usr/bin/java",f"-Djava.io.tmpdir={stage}","-jar",stage/"swaphall-report.jar","--data",BASE/"data","--hours","1","--json"]
             if mode == "WATCH":
                 report.append("--watch")
             subprocess.run(report,stdout=subprocess.DEVNULL,check=True)
