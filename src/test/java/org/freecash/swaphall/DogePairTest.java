@@ -494,6 +494,15 @@ class DogePairTest {
         } finally { pool.shutdownNow(); }
     }
 
+    @Test void theOlderTokenNamesItsDealerOnceASecondOneIsServed() {
+        Config one=config(new Head(1,digest("one"))), two=JSON.fromJson(JSON.toJson(one).replace(SID,digest("another")),Config.class);
+        assertEquals(Map.of(),Monitor.tokens(List.of(one,two),null,null));
+        assertEquals(Map.of(SID,"t"),Monitor.tokens(List.of(one),"t",null));
+        assertThrows(IllegalArgumentException.class,()->Monitor.tokens(List.of(one,two),"t",null));
+        assertEquals(Map.of(SID,"t"),Monitor.tokens(List.of(one,two),"t",SID));
+        assertThrows(IllegalArgumentException.class,()->Monitor.tokens(List.of(one,two),"t",digest("unknown")));
+    }
+
     @Test void oneHallServesBothPairsUnderOneKey() throws Exception {
         Config bch=RelayTest.config(RelayTest.PILOT), own=config(new Head(9,digest("start")));
         Config dogePair=new Config(bch.hallId(),own.allowedOwners(),own.start(),List.of(new Dealer(SID,OWNER,bch.hallId(),digest("terms"),20,5,

@@ -357,13 +357,14 @@ final class Monitor implements AutoCloseable {
         }
     }
     /** The dealer token of the older HTTP deliveries, for one dealer of one pair. */
-    private static Map<String,String> tokens(Collection<Config> watches) {
-        String token=System.getenv("SWAPHALL_DEALER_TOKEN");
+    static Map<String,String> tokens(Collection<Config> watches) {
+        return tokens(watches,System.getenv("SWAPHALL_DEALER_TOKEN"),System.getenv("SWAPHALL_DEALER_SID"));
+    }
+    static Map<String,String> tokens(Collection<Config> watches,String token,String sid) {
         if (token==null) return Map.of();
         List<String> sids=watches.stream().flatMap(c->c.dealers().stream()).map(Dealer::sid).toList();
-        String sid=System.getenv("SWAPHALL_DEALER_SID");
         if (sid==null && sids.size()==1) sid=sids.get(0);
-        require(sid!=null && sids.contains(sid),"Choose a dealer SID");
+        require(sid!=null && sids.contains(sid),"SWAPHALL_DEALER_TOKEN is for one dealer: set SWAPHALL_DEALER_SID to its SID, or remove the token");
         return Map.of(sid,token);
     }
     private static boolean once(Pair p) throws Exception {

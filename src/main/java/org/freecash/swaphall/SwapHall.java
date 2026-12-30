@@ -22,8 +22,11 @@ public final class SwapHall {
             var dir=Path.of(args[1]);
             var settings=Monitor.readSettings(dir);
             String pairs="";
-            if (settings.mode()==Monitor.Mode.WATCH)
-                for (var c:Monitor.readPairs(dir).values()) pairs+=" "+c.pair();
+            if (settings.mode()==Monitor.Mode.WATCH) {
+                var watches=Monitor.readPairs(dir).values();
+                Monitor.tokens(watches);
+                for (var c:watches) pairs+=" "+c.pair();
+            }
             System.out.println("Read-only configuration valid for "+settings.mode()+pairs+" on 127.0.0.1:"+settings.port());
             return;
         }
