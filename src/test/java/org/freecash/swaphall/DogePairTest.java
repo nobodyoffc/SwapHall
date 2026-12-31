@@ -130,7 +130,9 @@ class DogePairTest {
         final Set<String> hidden=ConcurrentHashMap.newKeySet();
         final Map<String,String> altered=new ConcurrentHashMap<>();
         final List<String> sent=new CopyOnWriteArrayList<>();
-        volatile boolean down, badProof;
+        volatile boolean down, badProof, refuses, wrongHash;
+        final List<String> asked=new CopyOnWriteArrayList<>();
+        final Set<Socket> clients=ConcurrentHashMap.newKeySet();
         Operator(Chain chain) throws IOException {
             this.chain=chain;
             var t=new Thread(()->{
@@ -144,6 +146,7 @@ class DogePairTest {
         }
         private void serve(Socket s) throws IOException {
             if (down) return;
+            clients.add(s);
             var in=new BufferedReader(new InputStreamReader(s.getInputStream(),StandardCharsets.UTF_8));
             for (String line;(line=in.readLine())!=null;) {
                 List<String> batch=new ArrayList<>(List.of(line));
@@ -158,18 +161,32 @@ class DogePairTest {
                 s.getOutputStream().flush();
             }
         }
+        private JsonArray kept(String scriptHash) {
+            var kept=new JsonArray();
+            for (var e:chain.history(scriptHash)) if (!hidden.contains(e.getAsJsonObject().get("tx_hash").getAsString())) kept.add(e);
+            return kept;
+        }
         private synchronized JsonObject answer(JsonObject call) {
             var p=call.getAsJsonArray("params");
             var r=new JsonObject();
             r.add("id",call.get("id"));
-            JsonElement result=switch (call.get("method").getAsString()) {
+            asked.add(call.get("method").getAsString());
+            JsonElement result=refuses?null:switch (call.get("method").getAsString()) {
                 case "server.version" -> JsonParser.parseString("['ElectrumX','1.4']");
                 case "blockchain.headers.subscribe" -> JsonParser.parseString("{'height':"+chain.tip().height()+",'hex':'"+header(chain.tip().height())+"'}");
                 case "blockchain.block.header" -> new JsonPrimitive(header(p.get(0).getAsLong()));
-                case "blockchain.scripthash.get_history" -> {
-                    var kept=new JsonArray();
-                    for (var e:chain.history(p.get(0).getAsString())) if (!hidden.contains(e.getAsJsonObject().get("tx_hash").getAsString())) kept.add(e);
-                    yield kept;
+                case "blockchain.block.headers" -> {
+                    // A server may give fewer than asked.
+                    long from=p.get(0).getAsLong(), n=Math.min(Math.min(p.get(1).getAsLong(),25),chain.tip().height()-from+1);
+                    var hex=new StringBuilder();
+                    for (long i=0;i<n;i++) hex.append(header(from+i));
+                    var row=new JsonObject(); row.addProperty("hex",hex.toString()); row.addProperty("count",n); row.addProperty("max",2016);
+                    yield row;
+                }
+                case "blockchain.scripthash.get_history" -> kept(p.get(0).getAsString());
+                case "blockchain.scripthash.subscribe" -> {
+                    var kept=kept(p.get(0).getAsString());
+                    yield kept.isEmpty()?JsonNull.INSTANCE:new JsonPrimitive(wrongHash?digest("wrong"):BchElectrum.fingerprint(kept));
                 }
                 case "blockchain.transaction.get" -> {
                     String id=p.get(0).getAsString(), raw=altered.getOrDefault(id,chain.raws.get(id));
@@ -192,8 +209,12 @@ class DogePairTest {
             if (result==null) r.add("error",JsonParser.parseString("{'code':2,'message':'refused'}")); else r.add("result",result);
             return r;
         }
-        // Merge-mining data follows the 80 bytes.
-        private String header(long h) { return chain.blocks.get(h).header()+"abcdef01"; }
+        // The proof of merge mining follows the 80 bytes: a block reward, its block, two branches and the other header.
+        private String header(long h) {
+            return chain.blocks.get(h).header()+"01000000"+"01"+"00".repeat(32)+"ffffffff"+"02abcd"+"ffffffff"+"01"+le(5,8)+"0151"+"00000000"
+                    +"11".repeat(32)+"02"+"22".repeat(64)+le(1,4)+"01"+"33".repeat(32)+le(0,4)+"44".repeat(80);
+        }
+        void hangUp() { clients.forEach(s->{ try { s.close(); } catch (IOException ignored) {} }); clients.clear(); }
         BchElectrum open() {
             Head check=chain.at(FIRST);
             return new BchElectrum(List.of("localhost:"+socket.getLocalPort()),BchElectrumTest.PLAIN,DOGE_QUERIES,check.height(),check.hash(),true);
@@ -485,7 +506,7 @@ class DogePairTest {
             assertTrue(s.usage().containsKey("a"));
             c.drop(start.height()+3);
             for (int i=0;i<3;i++) c.fork("new branch");
-            now[0]+=100;
+            now[0]+=200;
             assertEquals("PAUSED",m.poll(sources).state());
             assertEquals(start.height()+2,db.status().tips().doge().height());
             now[0]+=300;
@@ -565,8 +586,173 @@ class DogePairTest {
         assertEquals(DogeHistory.DEFAULT,DogeHistory.operators(null));
         var own=DogeHistory.operators("a.example:1,b.example:2;c.example:3");
         assertEquals(List.of(List.of("a.example:1","b.example:2"),List.of("c.example:3")),own.stream().map(DogeHistory.Operator::servers).toList());
-        for (String bad:List.of("a:1","a:1;a:1",";b:1","a:1;b:1;c:1"))
+        for (String bad:List.of("a:1","a:1;a:1",";b:1","a:1;a:2","a:1;b:1;c:1;d:1;e:1"))
             assertThrows(IllegalArgumentException.class,()->DogeHistory.operators(bad),bad);
+        assertEquals(3,DogeHistory.operators("a:1;b:1;c:1#"+"ab".repeat(32)).size());
         assertThrows(IllegalArgumentException.class,()->DogeHistory.hash160(fid(DEALER)));
+    }
+
+    static long count(Operator o,String method) { return o.asked.stream().filter(method::equals).count(); }
+    static DogeSources sources(Map<String,Operator> by) {
+        return new DogeSources(by.keySet().stream().map(n->new DogeHistory.Operator(n,List.of("x:1"))).toList(),o->by.get(o.name()).open());
+    }
+    static Map<String,Operator> three(Operator a,Operator b,Operator c) {
+        var m=new LinkedHashMap<String,Operator>(); m.put("a",a); m.put("b",b); m.put("c",c); return m;
+    }
+
+    @Test void aConnectionIsKeptAndAQuietRoundAsksLittle() throws Exception {
+        Chain c=chain();
+        var pool=Executors.newFixedThreadPool(2);
+        try (var one=new Operator(c);var two=new Operator(c);var three=new Operator(c);var s=sources(three(one,two,three))) {
+            Head at=s.read(pool,c.tip(),WATCHES,new Trace(),1000).common();
+            assertEquals(List.of("server.version","blockchain.block.header","blockchain.headers.subscribe"),one.asked);
+            one.asked.clear(); two.asked.clear();
+            s.read(pool,at,WATCHES,new Trace(),1180);
+            assertEquals(List.of("blockchain.headers.subscribe"),one.asked,"nothing new: one question");
+            one.asked.clear();
+            for (int i=0;i<3;i++) c.add();
+            var trace=new Trace();
+            at=s.read(pool,at,WATCHES,trace,1360).window().tip();
+            assertEquals(c.tip(),at);
+            // The recovery address has no transaction; the other two histories are read once.
+            String hash="blockchain.scripthash.subscribe", rows="blockchain.scripthash.get_history";
+            assertEquals(List.of("blockchain.headers.subscribe","blockchain.block.headers"),one.asked.subList(0,2));
+            assertEquals(List.of(3L,2L),List.of(count(one,hash),count(one,rows)));
+            assertEquals(7,trace.samples.get(0).requests(),"each round counts its own requests");
+            one.asked.clear();
+            c.add();
+            at=s.read(pool,at,WATCHES,new Trace(),1400).window().tip();
+            assertEquals(List.of(3L,0L),List.of(count(one,hash),count(one,rows)),"no hash changed");
+            one.asked.clear();
+            // A payment changes one hash: that history is read again, and the payment found.
+            String deposit=pay(1,new Coin(id(funding()),0),new Out(500*DOGE,lock(DEALER)),new Out(399*DOGE,lock(CUSTOMER)));
+            c.add(deposit);
+            var paid=s.read(pool,at,WATCHES,new Trace(),1420).window();
+            at=paid.tip();
+            assertEquals(id(deposit),paid.frames().get(0).transactions().get(0).txid());
+            assertEquals(List.of(3L,1L),List.of(count(one,hash),count(one,rows)));
+            // A history that doesn't give the server's hash is used, but never kept.
+            one.wrongHash=two.wrongHash=true;
+            for (int i=0;i<2;i++) {
+                one.asked.clear();
+                c.add();
+                at=s.read(pool,at,WATCHES,new Trace(),1440+i).window().tip();
+                assertEquals(2L,count(one,rows));
+            }
+            one.wrongHash=two.wrongHash=false;
+            // The server closed the idle connection: opened again within the round, and no failure.
+            one.hangUp();
+            c.add();
+            assertEquals(c.tip(),s.read(pool,at,WATCHES,new Trace(),1540).window().tip());
+            assertEquals(List.of("a","b"),s.pair(1540).stream().map(DogeHistory.Operator::name).toList());
+            assertTrue(three.asked.isEmpty(),"the backup is not asked while the two work");
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void theBackupTakesAFailedOrStuckOperatorsPlaceButSettlesNoDisagreement() throws Exception {
+        Chain c=chain(), old=chain();
+        Head after=c.tip();
+        for (int i=0;i<4;i++) c.add();
+        String deposit=pay(1,new Coin(id(funding()),0),new Out(500*DOGE,lock(DEALER)),new Out(399*DOGE,lock(CUSTOMER)));
+        c.add(deposit);
+        var pool=Executors.newFixedThreadPool(2);
+        java.util.function.Function<List<DogeHistory.Operator>,String> names=l->l.get(0).name()+l.get(1).name();
+        try (var one=new Operator(c);var two=new Operator(c);var three=new Operator(c);var stuck=new Operator(old)) {
+            try (var s=sources(three(one,two,three))) {
+                two.refuses=true;
+                assertThrows(Exception.class,()->s.read(pool,after,WATCHES,new Trace(),1000));
+                assertEquals("ac",names.apply(s.pair(1001)));
+                assertEquals(c.tip(),s.read(pool,after,WATCHES,new Trace(),1120).window().tip());
+                assertEquals("ab",names.apply(s.pair(1000+DogeSources.REST)),"tried again after its rest");
+                assertThrows(Exception.class,()->s.read(pool,after,WATCHES,new Trace(),1600));
+                assertEquals("ac",names.apply(s.pair(1600+2*DogeSources.REST-1)),"then it rests twice as long");
+                two.refuses=false;
+                assertEquals(c.tip(),s.read(pool,after,WATCHES,new Trace(),3000).window().tip());
+                assertEquals("ab",names.apply(s.pair(3001)));
+                // One of two working operators leaves a payment out.
+                two.hidden.add(id(deposit));
+                assertThrows(IllegalArgumentException.class,()->s.read(pool,after,WATCHES,new Trace(),3200));
+                assertEquals("ab",names.apply(s.pair(3201)));
+                assertEquals(0,three.asked.stream().filter("blockchain.transaction.broadcast"::equals).count());
+            }
+            try (var s=sources(three(one,stuck,three))) {
+                assertThrows(Lag.class,()->s.read(pool,after,WATCHES,new Trace(),1000));
+                assertEquals("ac",names.apply(s.pair(1001)));
+            }
+            // Both out at once is more likely our own connection: nobody rests.
+            one.down=two.down=true;
+            try (var s=sources(three(one,two,three))) {
+                assertThrows(Exception.class,()->s.read(pool,after,WATCHES,new Trace(),1000));
+                assertEquals("ab",names.apply(s.pair(1001)));
+            }
+        } finally { pool.shutdownNow(); }
+    }
+
+    @Test void aMonitorReadsDogeEveryThreeMinutesThroughItsOwnSources() throws Exception {
+        Chain c=chain();
+        Head start=c.tip();
+        long[] time={86_400*100};
+        Clock clock=new Clock() {
+            public ZoneId getZone() { return ZoneOffset.UTC; }
+            public Clock withZone(ZoneId z) { return this; }
+            public Instant instant() { return Instant.ofEpochSecond(time[0]); }
+        };
+        List<Long> reads=new ArrayList<>();
+        try (var one=new Operator(c);var two=new Operator(c);var db=new Ledger(dir.resolve("m.db"),config(start),true);
+             var store=new MonitorStore(dir.resolve("m-metrics.db"),"t");
+             var m=new Monitor(new Monitor.Settings(Monitor.Mode.WATCH,60,120,8787),store,db,clock)) {
+            var by=new LinkedHashMap<String,Operator>(); by.put("a",one); by.put("b",two);
+            m.dogeOpener=()->sources(by);
+            Monitor.Fetch f=(n,anchor,watches,t)->{
+                if (n==Network.FCH) return new MonitorSources.Chain(anchor,quiet(anchor));
+                reads.add(time[0]-86_400*100);
+                return m.live.read(n,anchor,watches,t);
+            };
+            assertTimeoutPreemptively(Duration.ofSeconds(20),()->{
+                for (int i=0;i<7;i++) { assertEquals("CURRENT",m.poll(f).state()); c.add(); time[0]+=60; }
+            });
+            assertEquals(List.of(0L,180L,360L),reads);
+            assertEquals(c.tip().height()-1,db.status().tips().doge().height());
+            long total=store.usage().get("a").requests();
+            assertEquals(3+7+5,total);
+            assertEquals(total,store.usage().get("a").today());
+            time[0]+=86_400;
+            m.poll(f);
+            assertTrue(store.usage().get("a").today()<=7 && store.usage().get("a").requests()>total,"a new day counts from nothing");
+        }
+    }
+
+    @Test void onlyTheNamedCertificateIsAcceptedForAPinnedServer() throws Exception {
+        String[] hash=new String[2];
+        var ctx=new javax.net.ssl.SSLContext[2];
+        for (int i=0;i<2;i++) {
+            Path f=dir.resolve(i+".p12");
+            // The second one has expired.
+            Process k=new ProcessBuilder(System.getProperty("java.home")+"/bin/keytool","-genkeypair","-alias","a","-keyalg","RSA","-dname","CN=other.test",
+                    "-startdate",i==0?"-1d":"-10d","-validity","5","-storetype","PKCS12","-storepass","secret","-keystore",f.toString()).redirectErrorStream(true).start();
+            k.getInputStream().readAllBytes();
+            assertEquals(0,k.waitFor());
+            var ks=java.security.KeyStore.getInstance("PKCS12");
+            try (var in=Files.newInputStream(f)) { ks.load(in,"secret".toCharArray()); }
+            hash[i]=HEX.formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(ks.getCertificate("a").getEncoded()));
+            var km=javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+            km.init(ks,"secret".toCharArray());
+            ctx[i]=javax.net.ssl.SSLContext.getInstance("TLS");
+            ctx[i].init(km.getKeyManagers(),null,null);
+        }
+        assertTrue(dials(ctx[0],hash[0]));
+        assertFalse(dials(ctx[0],hash[1]),"another certificate");
+        assertFalse(dials(ctx[1],hash[1]),"expired");
+        assertFalse(dials(ctx[0],null),"self-signed without a pin");
+        assertThrows(IllegalArgumentException.class,()->new BchElectrum(List.of("a.example:1#c369"),BchElectrum.TLS,5));
+    }
+    private static boolean dials(javax.net.ssl.SSLContext c,String pin) throws Exception {
+        try (var server=c.getServerSocketFactory().createServerSocket(0,1,InetAddress.getLoopbackAddress())) {
+            var t=new Thread(()->{ try (Socket s=server.accept()) { s.getInputStream().read(); } catch (IOException ignored) {} });
+            t.start();
+            try (Socket s=pin==null?BchElectrum.TLS.open("localhost",server.getLocalPort()):BchElectrum.TLS.pinned("localhost",server.getLocalPort(),pin)) { return true; }
+            catch (javax.net.ssl.SSLException e) { return false; }
+            finally { t.join(5000); }
+        }
     }
 }

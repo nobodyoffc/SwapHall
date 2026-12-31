@@ -49,6 +49,10 @@ class BchElectrumTest {
                     }
                     case "blockchain.headers.subscribe" ->
                         reply.add("result",JsonParser.parseString("{'height':41,'hex':'"+HistoryTest.headerHex+"'}"));
+                    case "blockchain.scripthash.subscribe" -> {
+                        if (dropOnHistory) return;
+                        reply.addProperty("result",Model.digest(HistoryTest.tx+":41:"));
+                    }
                     case "blockchain.scripthash.get_history" -> {
                         if (dropOnHistory) return;
                         reply.add("result",JsonParser.parseString("[{'tx_hash':'"+HistoryTest.tx+"','height':41}]"));

@@ -165,7 +165,7 @@ Name every dealer the hall should serve, not only the new one. Do the same when 
 
 One hall can serve FCH/DOGE beside FCH/BCH, under the same key and address. Each pair keeps its own record, so a frozen pair doesn't stop the other. The dealer's service must name FBSP1V5.
 
-1. Allow outbound TCP 20060 and 50022: the two DOGE operators. To use others, set `DOGE_ELECTRUM_SERVERS=host:port;host:port` in `config/monitor.env`, one operator on each side of the semicolon.
+1. Allow outbound TCP 50022 and 50002: the two DOGE operators. To use others, or your own server, set `DOGE_ELECTRUM_SERVERS=host:port;host:port` in `config/monitor.env`, with a semicolon between operators. A third and a fourth are backups. For a server that signs its own certificate, add the certificate's SHA-256 hash: `host:port#HASH`. See the [reference](REFERENCE.md#costs-and-providers).
 2. Prepare it: `java -jar swaphall.jar --setup config HALL_SID DOGE_DEALER_SID`. It writes `config/hall-doge.json` and leaves `hall.json` alone. The balances shown are 30 FCH and 120 DOGE blocks old. If the dealer publishes start heights, the record begins there at the latest, and payments up to them count as its owner's funding.
 3. If `config/monitor.env` has a `SWAPHALL_DEALER_TOKEN` from an older version, add `SWAPHALL_DEALER_SID` with the SID of the dealer it belongs to. Otherwise the hall doesn't start with a second dealer.
 4. Restart the hall, and check both pairs in its log.

@@ -59,6 +59,12 @@ final class Monitor implements AutoCloseable {
         thread.setDaemon(true);
         return thread;
     });
+    /** DOGE makes a block a minute, but nobody waits for a single one: read it no more often than this. */
+    static final int DOGE_SECONDS=180;
+    /** Connections kept between rounds; only a round of this monitor uses them. */
+    private DogeSources doge;
+    java.util.function.Supplier<DogeSources> dogeOpener=()->new DogeSources(dogeOperators(),o->DogeHistory.open(o,DOGE_QUERIES));
+    private BchElectrum bchElectrum;
     private volatile Health health;
     private volatile boolean stopping;
     private long lastBch=Long.MIN_VALUE;
@@ -92,7 +98,7 @@ final class Monitor implements AutoCloseable {
         }
         @Override public List<Head> heads(Network network,long from,long to) throws Exception {
             if (network==Network.FCH) return fchHeads(from,to);
-            if (network==Network.DOGE) return dogeHeads(from,to);
+            if (network==Network.DOGE) return dogeHeads(doge().pair(now()),from,to);
             var node=BchNode.fromEnvironment(16);
             var actor=new BchCheck.Http(0,16,0);
             if (node!=null) return bchHeads(BchCheck.NODE,node,actor,from,to);
@@ -126,23 +132,33 @@ final class Monitor implements AutoCloseable {
     private Chain live(Network network,Head after,Set<String> watches,Trace trace) throws Exception {
         if (network==Network.FCH) return fch(pool,after,watches,trace);
         if (network==Network.DOGE) {
-            var two=dogeOperators();
-            try (var a=DogeHistory.open(two.get(0),DOGE_QUERIES);var b=DogeHistory.open(two.get(1),DOGE_QUERIES)) {
-                return doge(pool,after,watches,trace,two.stream().map(DogeHistory.Operator::name).toList(),a,b);
-            }
+            return doge().read(pool,after,watches,trace,now());
         }
         // The first BCH source: the hall's own node if BCHN_RPC_COOKIE is set, else public Electrum
         // servers if ELECTRUM_SERVERS is set, else BCHBlockExplorer.
         var node=BchNode.fromEnvironment(40);
-        var electrum=node==null?BchElectrum.fromEnvironment(60):null;
+        if (node==null && bchElectrum==null) bchElectrum=BchElectrum.fromEnvironment(120);
+        var electrum=node==null?bchElectrum:null;
+        if (electrum!=null) electrum.round();
+        boolean read=false;
         try {
             if (node!=null) return bch(pool,after,watches,trace,BchCheck.NODE,node,
                     new BchCheck.Http(0,16,0),new BchCheck.Http(0,0,12));
-            if (electrum!=null) return bch(pool,after,watches,trace,BchCheck.ELECTRUM,electrum,
-                    new BchCheck.Http(0,16,0),new BchCheck.Http(0,0,12));
+            if (electrum!=null) {
+                var out=bch(pool,after,watches,trace,BchCheck.ELECTRUM,electrum,new BchCheck.Http(0,16,0),new BchCheck.Http(0,0,12));
+                read=true;
+                return out;
+            }
             return bch(pool,after,watches,trace,new BchCheck.Http(16,0,0),new BchCheck.Http(0,16,0),
                     new BchCheck.Http(0,0,12));
-        } finally { if (electrum!=null) electrum.close(); }
+        } finally { if (electrum!=null && !read) electrum.close(); }
+    }
+    /** Its own lock: a round holds this monitor's while its reading threads come here. */
+    private DogeSources doge() {
+        synchronized (pool) {
+            if (doge==null) doge=dogeOpener.get();
+            return doge;
+        }
     }
     private Chain fetch(Fetch source,Network network,Tips start,Trace trace) {
         try {
@@ -174,8 +190,9 @@ final class Monitor implements AutoCloseable {
         Trace left=new Trace(), right=new Trace();
         long started=now(), nanos=System.nanoTime();
         // A quiet BCH round costs no provider request: its checkpoint stands as an empty window.
+        int every=quote==Network.DOGE?Math.max(DOGE_SECONDS,settings.bchIntervalSeconds()):settings.bchIntervalSeconds();
         boolean bchDue=start==null || !bchCurrent || lastBch==Long.MIN_VALUE
-                || started-lastBch>=settings.bchIntervalSeconds()-30;
+                || started-lastBch>=every-30;
         var a=pool.submit(()->fetch(sources,Network.FCH,start,left));
         var b=bchDue?pool.submit(()->fetch(sources,quote,start,right)):null;
         Chain fch=a.get(), bch;
@@ -494,10 +511,9 @@ final class Monitor implements AutoCloseable {
     /** FCH through either pinned FAPI server, BCH and DOGE through their Electrum servers. */
     static String broadcast(Network network, String raw) throws Exception {
         if (network==Network.DOGE) {
-            var two=dogeOperators();
-            try (var a=DogeHistory.open(two.get(0),8);var b=DogeHistory.open(two.get(1),8)) {
-                return DogeHistory.broadcast(List.of(a,b),raw);
-            }
+            var all=dogeOperators().stream().map(o->DogeHistory.open(o,8)).toList();
+            try { return DogeHistory.broadcast(all,raw); }
+            finally { all.forEach(BchElectrum::close); }
         }
         if (network==Network.BCH) {
             try (BchElectrum electrum=BchElectrum.fromEnvironment(4)) {
@@ -516,5 +532,9 @@ final class Monitor implements AutoCloseable {
         }
         throw last!=null?last:new java.io.IOException("No FAPI server accepted the transaction");
     }
-    @Override public void close() { pool.shutdownNow(); }
+    @Override public void close() {
+        pool.shutdownNow();
+        if (doge!=null) doge.close();
+        if (bchElectrum!=null) bchElectrum.close();
+    }
 }

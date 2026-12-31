@@ -178,8 +178,7 @@ final class MonitorSources {
     static final int DOGE_QUERIES=1500;
 
     static List<DogeHistory.Operator> dogeOperators() { return DogeHistory.operators(System.getenv("DOGE_ELECTRUM_SERVERS")); }
-    static List<Head> dogeHeads(long from,long to) throws Exception {
-        var two=dogeOperators();
+    static List<Head> dogeHeads(List<DogeHistory.Operator> two,long from,long to) throws Exception {
         try (var a=DogeHistory.open(two.get(0),DOGE_QUERIES);var b=DogeHistory.open(two.get(1),DOGE_QUERIES)) {
             return agreed(DogeHistory.heads(a,from,to),DogeHistory.heads(b,from,to));
         }

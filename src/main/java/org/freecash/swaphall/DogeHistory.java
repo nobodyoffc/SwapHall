@@ -20,23 +20,28 @@ final class DogeHistory implements Source {
     static final long CHECK_HEIGHT=6_000_000;
     static final String CHECK_HASH="7af46caeb390c15e5d92b4aa58854b55351b43fe5fc714e359b31d0ce019a187";
     record Operator(String name,List<String> servers) {}
+    /** aftrek signs its own certificate: the same one seen from two networks on 2026-12-30, valid until 2028-03-02. */
     static final List<Operator> DEFAULT=List.of(
-            new Operator("cipig",List.of("electrum1.cipig.net:20060","electrum2.cipig.net:20060")),
-            new Operator("stackwallet",List.of("dogecoin.stackwallet.com:50022")));
+            new Operator("stackwallet",List.of("dogecoin.stackwallet.com:50022")),
+            new Operator("aftrek",List.of("doge.aftrek.org:50002#c369d1166d127a71d592257526a5cb32025a4e897f046689b978d527d296d29f")));
 
     /**
-     * DOGE_ELECTRUM_SERVERS: unset or "default", or two operators as {@code host:port,host:port;host:port},
-     * where a comma separates one operator's servers and the semicolon the two operators.
+     * DOGE_ELECTRUM_SERVERS: unset or "default", or two to four operators, the third and fourth standing in
+     * for one that fails. A semicolon separates operators and a comma one operator's servers:
+     * {@code host:port,host:port;host:port;host:port#HASH}.
      */
     static List<Operator> operators(String setting) {
         if (setting==null || setting.isBlank() || setting.trim().equals("default")) return DEFAULT;
-        String[] two=setting.split(";",-1);
-        require(two.length==2,"DOGE_ELECTRUM_SERVERS needs two operators, separated by a semicolon");
+        String[] parts=setting.split(";",-1);
+        require(parts.length>=2 && parts.length<=4,"DOGE_ELECTRUM_SERVERS needs two to four operators, separated by semicolons");
         List<Operator> out=new ArrayList<>();
         Set<String> all=new HashSet<>();
-        for (int i=0;i<2;i++) {
-            var servers=Arrays.stream(two[i].split(",")).map(String::trim).filter(s->!s.isEmpty()).toList();
-            require(!servers.isEmpty() && servers.stream().allMatch(all::add),"The two DOGE operators need servers of their own");
+        for (int i=0;i<parts.length;i++) {
+            var servers=Arrays.stream(parts[i].split(",")).map(String::trim).filter(s->!s.isEmpty()).toList();
+            // One host is one operator, whatever its port or certificate.
+            Set<String> hosts=new HashSet<>();
+            for (String s:servers) hosts.add(s.replaceAll(":.*",""));
+            require(!servers.isEmpty() && hosts.stream().allMatch(all::add),"The DOGE operators need servers of their own");
             out.add(new Operator("doge-"+(i+1),servers));
         }
         return List.copyOf(out);

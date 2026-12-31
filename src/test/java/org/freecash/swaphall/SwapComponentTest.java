@@ -40,6 +40,11 @@ class SwapComponentTest {
                 for (int i = 0; i < SwapComponent.PER_PEER_PER_MINUTE; i++)
                     if (c.handleRequest(health, "many-" + p).getCode() == FapiCode.SUCCESS) answered++;
             assertEquals(SwapComponent.ALL_PER_MINUTE - 1, answered);
+            // Strangers used up the hall's budget: a registered dealer still watches, within its own share.
+            FapiRequest dealers = FapiRequest.operation("swap_hall.dealers", Map.of());
+            for (int i = 0; i < SwapComponent.PER_PEER_PER_MINUTE; i++)
+                assertEquals(FapiCode.SUCCESS, c.handleRequest(dealers, dealer).getCode());
+            assertEquals(FapiCode.TOO_MANY_REQUESTS, c.handleRequest(dealers, dealer).getCode());
         }
     }
 }

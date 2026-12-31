@@ -79,6 +79,31 @@ record RawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
         return Arrays.copyOfRange(field,r.at,field.length);
     }
 
+    /**
+     * The 80 bytes that each of {@code count} DOGE block hashes covers, out of whole headers one after
+     * another. Where bit 8 of the version says so, the proof of merge mining follows: the other chain's
+     * block reward and block ID, two branches with their positions, and the other chain's header.
+     */
+    static List<String> headers(byte[] b,int count) {
+        var r=new Reader(b);
+        List<String> out=new ArrayList<>();
+        for (int i=0;i<count;i++) {
+            int from=r.at;
+            long version=r.uint32();
+            r.skip(76);
+            out.add(HexFormat.of().formatHex(b,from,r.at));
+            if ((version&0x100)==0) continue;
+            r.skip(4);
+            for (long n=r.varint();n>0;n--) { r.skip(36); r.skip(Math.toIntExact(r.varint())); r.skip(4); }
+            for (long n=r.varint();n>0;n--) { r.skip(8); r.skip(Math.toIntExact(r.varint())); }
+            r.skip(4+32);
+            for (int branch=0;branch<2;branch++) { r.skip(Math.toIntExact(32*r.varint())); r.skip(4); }
+            r.skip(80);
+        }
+        require(r.at==b.length,"Trailing block header bytes");
+        return out;
+    }
+
     private static void reverse(byte[] a) {
         for (int i=0,j=a.length-1;i<j;i++,j--) { byte t=a[i]; a[i]=a[j]; a[j]=t; }
     }

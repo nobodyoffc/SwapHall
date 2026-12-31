@@ -4,6 +4,7 @@ import com.google.gson.*;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
+import java.security.cert.*;
 import java.util.*;
 import javax.net.ssl.*;
 import static org.freecash.swaphall.BchCheck.*;
@@ -14,8 +15,11 @@ import static org.freecash.swaphall.Model.*;
  * reply is checked by hashing: raw headers, raw transactions, Merkle branches. On each connection
  * the server's block at the BCH fork height must be BCH's, so a server for another chain is
  * skipped. The paths under {@link BchCheck#ELECTRUM}: {@code tip}, {@code header/HEIGHT},
- * {@code history/SCRIPTHASH}, {@code tx/TXID} and {@code merkle/TXID/HEIGHT}. One connection per
- * round: if no listed server passes the checks, or the connection fails, it is an outage.
+ * {@code history/SCRIPTHASH}, {@code tx/TXID} and {@code merkle/TXID/HEIGHT}. A connection may
+ * be kept between rounds, each starting with {@link #round} and {@code tip}. If no listed server
+ * passes the checks, or the connection fails, it is an outage. A server is {@code host:port}, or
+ * {@code host:port#HASH} for one with a certificate of its own: only the certificate with that
+ * SHA-256 hash is then accepted.
  */
 final class BchElectrum implements Get, AutoCloseable {
     static final String TIP=ELECTRUM+"tip";
@@ -26,18 +30,55 @@ final class BchElectrum implements Get, AutoCloseable {
             "fulcrum.greyh.at:50002","bch.soul-dev.com:50002","cashnode.bch.ninja:50002","bch.cyberbits.eu:50002");
     private static final int MAX_LINE=8*1024*1024;
 
-    interface Dialer { Socket open(String host,int port) throws IOException; }
-    static final Dialer TLS=(host,port)->{
-        var raw=new Socket();
-        raw.connect(new InetSocketAddress(host,port),10_000);
-        raw.setSoTimeout(20_000);
-        var tls=(SSLSocket)((SSLSocketFactory)SSLSocketFactory.getDefault()).createSocket(raw,host,port,true);
-        var params=tls.getSSLParameters();
-        params.setEndpointIdentificationAlgorithm("HTTPS");
-        tls.setSSLParameters(params);
-        tls.startHandshake();
-        return tls;
+    interface Dialer {
+        Socket open(String host,int port) throws IOException;
+        default Socket pinned(String host,int port,String sha256) throws IOException { throw new IOException("No pinned certificates"); }
+    }
+    static final Dialer TLS=new Dialer() {
+        @Override public Socket open(String host,int port) throws IOException {
+            return tls(host,port,(SSLSocketFactory)SSLSocketFactory.getDefault(),true);
+        }
+        @Override public Socket pinned(String host,int port,String sha256) throws IOException {
+            try {
+                var context=SSLContext.getInstance("TLS");
+                context.init(null,new TrustManager[]{only(sha256)},null);
+                // The exact certificate says more than the name in it.
+                return tls(host,port,context.getSocketFactory(),false);
+            } catch (java.security.GeneralSecurityException e) { throw new IOException("No TLS",e); }
+        }
     };
+    private static Socket tls(String host,int port,SSLSocketFactory factory,boolean checkHost) throws IOException {
+        var raw=new Socket();
+        try {
+            raw.connect(new InetSocketAddress(host,port),10_000);
+            raw.setSoTimeout(20_000);
+            var tls=(SSLSocket)factory.createSocket(raw,host,port,true);
+            if (checkHost) {
+                var params=tls.getSSLParameters();
+                params.setEndpointIdentificationAlgorithm("HTTPS");
+                tls.setSSLParameters(params);
+            }
+            tls.startHandshake();
+            return tls;
+        } catch (IOException | RuntimeException e) { raw.close(); throw e; }
+    }
+    /** Trusts the one certificate with this SHA-256 hash, while it is valid. */
+    private static X509TrustManager only(String sha256) {
+        return new X509TrustManager() {
+            @Override public void checkClientTrusted(X509Certificate[] c,String how) throws CertificateException {
+                throw new CertificateException("No clients here");
+            }
+            @Override public void checkServerTrusted(X509Certificate[] c,String how) throws CertificateException {
+                if (c==null || c.length==0) throw new CertificateException("No certificate");
+                try {
+                    byte[] is=java.security.MessageDigest.getInstance("SHA-256").digest(c[0].getEncoded());
+                    if (!HexFormat.of().formatHex(is).equals(sha256)) throw new CertificateException("The server's certificate has changed");
+                } catch (java.security.NoSuchAlgorithmException e) { throw new CertificateException(e); }
+                c[0].checkValidity();
+            }
+            @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+        };
+    }
 
     private final List<String> servers;
     private final Dialer dialer;
@@ -49,9 +90,6 @@ final class BchElectrum implements Get, AutoCloseable {
     private OutputStream out;
     private InputStream in;
     private long id;
-    /** Requests sent and not yet read, and answers that came before their turn. */
-    private final Set<Long> open=new HashSet<>();
-    private final Map<Long,JsonObject> early=new HashMap<>();
     int requests;
     String failureCode, server;
 
@@ -63,7 +101,7 @@ final class BchElectrum implements Get, AutoCloseable {
         this.forkHash=hash;
         this.forkHeight=height;
         this.mergeMined=mergeMined;
-        for (String s:servers) require(s.matches("[a-z0-9.-]+:[0-9]{1,5}"),"Invalid Electrum server");
+        for (String s:servers) require(s.matches("[a-z0-9.-]+:[0-9]{1,5}(#[0-9a-f]{64})?"),"Invalid Electrum server");
         this.servers=List.copyOf(servers);
         this.dialer=dialer;
         this.limit=limit;
@@ -78,8 +116,22 @@ final class BchElectrum implements Get, AutoCloseable {
         return new BchElectrum(servers,TLS,limit);
     }
 
+    /** A new round: its own request budget, on the connection the last one left. */
+    void round() {
+        requests=0;
+        failureCode=null;
+    }
+
     @Override public JsonObject read(String url) throws Exception {
         failureCode=null;
+        if (url.equals(TIP) && socket!=null) {
+            // The server may have closed a connection kept from the last round: that is no outage.
+            try { return ask(url); }
+            catch (BchProviders.Unavailable e) { failureCode=null; }
+        }
+        return ask(url);
+    }
+    private JsonObject ask(String url) throws Exception {
         require(url.startsWith(ELECTRUM),"Not an Electrum path");
         String[] p=url.substring(ELECTRUM.length()).split("/",-1);
         connect();
@@ -99,7 +151,7 @@ final class BchElectrum implements Get, AutoCloseable {
             case "history" -> {
                 require(p.length==2 && hex(p[1]),"Unknown Electrum path");
                 var row=new JsonObject();
-                row.add("history",call("blockchain.scripthash.get_history",new JsonPrimitive(p[1])).getAsJsonArray());
+                row.add("history",history(p[1]));
                 return row;
             }
             case "tx" -> {
@@ -117,6 +169,35 @@ final class BchElectrum implements Get, AutoCloseable {
         }
     }
 
+    private record Known(String fingerprint,JsonArray history) {}
+    private final Map<String,Known> known=new HashMap<>();
+    /**
+     * An address's history, read again only when the server's hash over it has changed. The hash is asked
+     * for each time: the notices a server sends by itself may come after the block they are about. A
+     * history is kept only if it gives that very hash, so what is reused is what the server would send.
+     */
+    private JsonArray history(String scriptHash) throws IOException {
+        var param=new JsonPrimitive(scriptHash);
+        var now=call(true,"blockchain.scripthash.subscribe",param);
+        if (now.isJsonNull()) return new JsonArray();
+        var last=known.get(scriptHash);
+        if (last!=null && last.fingerprint().equals(now.getAsString())) return last.history().deepCopy();
+        var rows=call("blockchain.scripthash.get_history",param).getAsJsonArray();
+        // A transaction that arrived between the two answers: use the history, but don't keep it.
+        if (fingerprint(rows).equals(now.getAsString())) known.put(scriptHash,new Known(now.getAsString(),rows.deepCopy()));
+        else known.remove(scriptHash);
+        return rows;
+    }
+    /** Electrum's status: the SHA-256 of every {@code txid:height:} in order. */
+    static String fingerprint(JsonArray rows) {
+        var all=new StringBuilder();
+        for (var e:rows) {
+            var row=e.getAsJsonObject();
+            all.append(row.get("tx_hash").getAsString()).append(':').append(row.get("height").getAsLong()).append(':');
+        }
+        return Model.digest(all.toString());
+    }
+
     private JsonObject header(long height) throws IOException {
         var row=new JsonObject();
         row.addProperty("height",height);
@@ -130,14 +211,16 @@ final class BchElectrum implements Get, AutoCloseable {
         return hex.length()<=160?header:new JsonPrimitive(hex.substring(0,160));
     }
 
-    /** The raw headers from..to, asked for together so that many take few round trips. */
+    /** The raw 80-byte headers from..to of a merge-mined chain, many in one answer. */
     List<String> headers(long from,long to) throws IOException {
         connect();
         List<String> out=new ArrayList<>();
-        for (long start=from;start<=to;start+=50) {
-            List<Long> sent=new ArrayList<>();
-            for (long h=start;h<=Math.min(to,start+49);h++) sent.add(send("blockchain.block.header",new JsonPrimitive(h)));
-            for (long one:sent) out.add(plain(receive(one)).getAsString());
+        for (long at=from;at<=to;at=from+out.size()) {
+            long wanted=Math.min(to-at+1,100);
+            var row=call("blockchain.block.headers",new JsonPrimitive(at),new JsonPrimitive(wanted)).getAsJsonObject();
+            long count=row.get("count").getAsLong();
+            require(count>0 && count<=wanted,"Missing block headers");
+            out.addAll(RawTx.headers(HexFormat.of().parseHex(row.get("hex").getAsString()),(int)count));
         }
         return out;
     }
@@ -147,7 +230,10 @@ final class BchElectrum implements Get, AutoCloseable {
         for (String s:servers) {
             int colon=s.lastIndexOf(':');
             try {
-                socket=dialer.open(s.substring(0,colon),Integer.parseInt(s.substring(colon+1)));
+                int pin=s.indexOf('#');
+                String host=s.substring(0,colon);
+                int port=Integer.parseInt(s.substring(colon+1,pin<0?s.length():pin));
+                socket=pin<0?dialer.open(host,port):dialer.pinned(host,port,s.substring(pin+1));
                 out=socket.getOutputStream();
                 in=new BufferedInputStream(socket.getInputStream());
                 call("server.version",new JsonPrimitive("SwapHall"),new JsonPrimitive("1.4"));
@@ -172,7 +258,11 @@ final class BchElectrum implements Get, AutoCloseable {
     }
 
     private JsonElement call(String method,JsonElement... params) throws IOException {
-        return receive(send(method,params));
+        return call(false,method,params);
+    }
+    /** {@code none}: the server may answer null, for an address without any transaction. */
+    private JsonElement call(boolean none,String method,JsonElement... params) throws IOException {
+        return receive(send(method,params),none);
     }
     private long send(String method,JsonElement... params) throws IOException {
         require(requests<limit,"Electrum request budget reached");
@@ -192,23 +282,19 @@ final class BchElectrum implements Get, AutoCloseable {
             failureCode="CONNECTION_FAILED";
             throw new BchProviders.Unavailable(failureCode);
         }
-        open.add(id);
         return id;
     }
-    private JsonElement receive(long id) throws IOException {
+    private JsonElement receive(long id,boolean none) throws IOException {
         JsonObject reply;
         try {
-            reply=early.remove(id);
+            reply=null;
             for (int notices=0;reply==null;) {
                 var next=JsonParser.parseString(line()).getAsJsonObject();
                 if (next.has("method") && !next.has("id")) {
-                    // A notice of a new block may come before the answer.
-                    if (++notices>100) throw new IOException("Only notices");
-                } else if (next.has("id") && !next.get("id").isJsonNull() && next.get("id").getAsLong()!=id
-                        && open.contains(next.get("id").getAsLong())) early.put(next.get("id").getAsLong(),next);
-                else reply=next;
+                    // Notices of blocks and addresses since the last question come before the answer.
+                    if (++notices>5000) throw new IOException("Only notices");
+                } else reply=next;
             }
-            open.remove(id);
         } catch (SocketTimeoutException e) {
             close();
             failureCode="REQUEST_TIMEOUT";
@@ -228,7 +314,7 @@ final class BchElectrum implements Get, AutoCloseable {
             failureCode="ELECTRUM_ERROR";
             throw new IOException("Electrum error");
         }
-        require(reply.has("result") && !reply.get("result").isJsonNull(),"Missing Electrum result");
+        require(reply.has("result") && (none || !reply.get("result").isJsonNull()),"Missing Electrum result");
         return reply.get("result");
     }
 
@@ -248,7 +334,5 @@ final class BchElectrum implements Get, AutoCloseable {
         socket=null;
         out=null;
         in=null;
-        open.clear();
-        early.clear();
     }
 }

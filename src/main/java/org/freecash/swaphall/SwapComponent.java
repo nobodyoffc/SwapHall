@@ -163,9 +163,11 @@ final class SwapComponent implements FapiComponent {
         long now = millis.getAsLong() / 60_000;
         if (now != minute) { minute = now; all = 0; perPeer.clear(); }
         int mine = perPeer.getOrDefault(peerId, 0);
-        if (mine >= PER_PEER_PER_MINUTE || all >= ALL_PER_MINUTE) return false;
+        // A registered dealer watches through these calls: strangers must not use up its share.
+        boolean stranger = !dealers.containsKey(peerId);
+        if (mine >= PER_PEER_PER_MINUTE || stranger && all >= ALL_PER_MINUTE) return false;
         perPeer.put(peerId, mine + 1);
-        all++;
+        if (stranger) all++;
         return true;
     }
 

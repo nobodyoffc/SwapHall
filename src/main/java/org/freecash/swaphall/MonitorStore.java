@@ -17,7 +17,8 @@ final class MonitorStore implements AutoCloseable {
             this(rounds,failures,conflicts,disagreements,lastSuccess,consecutiveFailures,retryAfter,frozen,0);
         }
     }
-    record Usage(long samples,long requests,long elapsedMs,long failures,long reportedCharge) {}
+    /** {@code today}: requests on the last UTC day with a round. */
+    record Usage(long samples,long requests,long elapsedMs,long failures,long reportedCharge,long today) {}
 
     MonitorStore(Path file,String binding) throws SQLException {
         db=DriverManager.getConnection("jdbc:sqlite:"+file.toAbsolutePath());
@@ -26,6 +27,7 @@ final class MonitorStore implements AutoCloseable {
             s.execute("PRAGMA synchronous=FULL");
             s.execute("CREATE TABLE IF NOT EXISTS stats(id INTEGER PRIMARY KEY CHECK(id=1),binding TEXT,body TEXT)");
             s.execute("CREATE TABLE IF NOT EXISTS usage(provider TEXT PRIMARY KEY,samples INTEGER,requests INTEGER,ms INTEGER,failures INTEGER,charge INTEGER)");
+            s.execute("CREATE TABLE IF NOT EXISTS daily(day INTEGER,provider TEXT,requests INTEGER,PRIMARY KEY(day,provider))");
             s.execute("CREATE TABLE IF NOT EXISTS samples(n INTEGER PRIMARY KEY,body TEXT)");
             try (var p=db.prepareStatement("INSERT OR IGNORE INTO stats VALUES(1,?,?)")) {
                 p.setString(1,binding);
@@ -45,8 +47,11 @@ final class MonitorStore implements AutoCloseable {
     }
     Map<String,Usage> usage() throws SQLException {
         Map<String,Usage> out=new TreeMap<>();
-        try (var s=db.createStatement(); var r=s.executeQuery("SELECT * FROM usage")) {
-            while (r.next()) out.put(r.getString(1),new Usage(r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5),r.getLong(6)));
+        try (var s=db.createStatement(); var r=s.executeQuery("""
+                SELECT u.*,COALESCE(d.requests,0) FROM usage u LEFT JOIN daily d
+                ON d.provider=u.provider AND d.day=(SELECT MAX(day) FROM daily)
+                """)) {
+            while (r.next()) out.put(r.getString(1),new Usage(r.getLong(2),r.getLong(3),r.getLong(4),r.getLong(5),r.getLong(6),r.getLong(7)));
         }
         return out;
     }
@@ -64,6 +69,10 @@ final class MonitorStore implements AutoCloseable {
                samples=samples+1,requests=requests+excluded.requests,ms=ms+excluded.ms,
                failures=failures+excluded.failures,charge=charge+excluded.charge
                """);
+             var daily=db.prepareStatement("""
+               INSERT INTO daily VALUES(?,?,?) ON CONFLICT(day,provider) DO UPDATE SET requests=requests+excluded.requests
+               """);
+             var old=db.prepareStatement("DELETE FROM daily WHERE day<?");
              var trim=db.prepareStatement("DELETE FROM samples WHERE n<=?")) {
             sample.setLong(1,counts.rounds());
             sample.setString(2,JSON.toJson(round));
@@ -77,7 +86,13 @@ final class MonitorStore implements AutoCloseable {
                 update.setInt(4,p.failures());
                 update.setLong(5,p.reportedCharge()==null?0:p.reportedCharge());
                 update.executeUpdate();
+                daily.setLong(1,round.finishedAt()/86_400);
+                daily.setString(2,p.name());
+                daily.setInt(3,p.requests());
+                daily.executeUpdate();
             }
+            old.setLong(1,round.finishedAt()/86_400-60);
+            old.executeUpdate();
             trim.setLong(1,counts.rounds()-2048);
             trim.executeUpdate();
             db.commit();
