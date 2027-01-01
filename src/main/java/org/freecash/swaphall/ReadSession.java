@@ -11,14 +11,40 @@ import java.nio.file.*;
 import java.security.SecureRandom;
 import java.util.*;
 
-/** One temporary transport identity shared by both peers. No wallet settings or recharge. */
+/**
+ * One transport identity shared by both peers: a temporary one, or the hall key where the operator lets the hall
+ * pay its FAPI servers. No wallet settings or recharge.
+ */
 final class ReadSession implements AutoCloseable {
-    private final byte[] key = new byte[32];
+    /** The hall key's credit at the FAPI servers, while the operator has switched its own payments on. */
+    interface Account {
+        byte[] key();
+        boolean usable();
+        void refused();
+    }
+    static volatile Account account;
+
+    /** For the scans: under the hall key while it has credit, else under a temporary key as without an account. */
+    static ReadSession scans() throws IOException {
+        var a=account;
+        return a==null || !a.usable()?new ReadSession():new ReadSession(a.key(),a);
+    }
+
+    private final byte[] key;
+    private final Account payer;
     private final Path dir;
     private final FudpNode node;
 
-    ReadSession() throws IOException {
+    ReadSession() throws IOException { this(random(),null); }
+    ReadSession(byte[] own) throws IOException { this(own.clone(),null); }
+    private static byte[] random() {
+        byte[] key=new byte[32];
         new SecureRandom().nextBytes(key);
+        return key;
+    }
+    private ReadSession(byte[] key,Account payer) throws IOException {
+        this.key=key;
+        this.payer=payer;
         dir = Files.createTempDirectory("swaphall-fudp-");
         NodeConfig cfg = new NodeConfig().setPort(0).setDataDir(dir.toString())
                 .setAutoAcceptFiles(false).setMaxFileSize(0).setRequestTimeoutMs(8000);
@@ -76,11 +102,12 @@ final class ReadSession implements AutoCloseable {
         FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);
         if (connected == null) throw new IOException("FUDP handshake failed");
         requireIdentity(pin,connected.getServiceSid(),connected.getServicePeerId());
-        return new Metered(node,connected,limit);
+        return new Metered(node,connected,limit,payer);
     }
 
     static final class Metered extends FapiClient {
         private final int limit;
+        private final Account payer;
         int queries;
         int failedQueries;
         long queryNanos;
@@ -88,9 +115,10 @@ final class ReadSession implements AutoCloseable {
         String monitorHost, phase;
         final List<MonitorSources.Operation> operations=new ArrayList<>();
 
-        Metered(FudpNode node,FapiClient peer,int limit) {
+        Metered(FudpNode node,FapiClient peer,int limit,Account payer) {
             super(node,peer.getServicePeerId(),peer.getServiceSid(),8,null);
             this.limit=limit;
+            this.payer=payer;
             if (getAutoRechargeManager()!=null) throw new IllegalStateException("Recharge enabled");
         }
         @Override public FapiResponse query(String api,Fcdsl query) {
@@ -104,6 +132,8 @@ final class ReadSession implements AutoCloseable {
                 response=super.query(api,query);
                 if (response==null || response.getCode()==null ||
                         response.getCode()!=fapi.FapiCode.SUCCESS && !FapiSource.countedEmpty(response)) failedQueries++;
+                // The next round reads under a temporary key again.
+                if (payer!=null && response!=null && Integer.valueOf(fapi.FapiCode.PAYMENT_REQUIRED).equals(response.getCode())) payer.refused();
             } catch (RuntimeException e) { failedQueries++; throw e; }
             finally {
                 long elapsed=System.nanoTime()-start;

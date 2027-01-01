@@ -18,12 +18,15 @@ import static org.freecash.swaphall.Model.*;
 
 /** The fee book's reads from the hall's own sources. Opened for one round or one check, connecting only where it is asked. */
 final class FeeSource implements FeeBook.Source {
-    private static final int QUERIES=100;
+    private final int queries;
+    FeeSource() { this(100); }
+    /** {@code queries}: how much each Electrum server may be asked before this is closed. */
+    FeeSource(int queries) { this.queries=queries; }
     private ReadSession session;
     private final Map<String,FapiClient> fch=new TreeMap<>();
     private final Map<Network,List<BchElectrum>> others=new EnumMap<>(Network.class);
 
-    private FapiClient fch(String host) throws IOException {
+    FapiClient fch(String host) throws IOException {
         if (session==null) session=new ReadSession();
         var c=fch.get(host);
         if (c==null) fch.put(host,c=session.registry("fudp://"+host+":8500"));
@@ -48,12 +51,12 @@ final class FeeSource implements FeeBook.Source {
         }
         throw last;
     }
-    private List<BchElectrum> electrum(Network n) throws IOException {
+    List<BchElectrum> electrum(Network n) throws IOException {
         var all=others.get(n);
         if (all==null) {
-            if (n==Network.DOGE) all=MonitorSources.dogeOperators().stream().map(o->DogeHistory.open(o,QUERIES)).toList();
+            if (n==Network.DOGE) all=MonitorSources.dogeOperators().stream().map(o->DogeHistory.open(o,queries)).toList();
             else {
-                var e=BchElectrum.fromEnvironment(QUERIES);
+                var e=BchElectrum.fromEnvironment(queries);
                 if (e==null) throw new IOException("No Electrum servers configured");
                 all=List.of(e);
             }

@@ -130,7 +130,34 @@ The hall counts what each dealer owes it under [FBSP2V6](../protocols/FBSP2V6_Sw
 - **Fee payments** come in through `swap_hall.deliver` and are written to `data/relays.jsonl` with the action `FEE` or `OWNERFEE`. They are not credited as the dealer's balance for priced calls.
 - **Keep `fees.db` in your backups.** If it is lost, the hall reads the rest again, but the three days start again, and a DOGE swap whose payment was mined under another ID is no longer counted.
 
-The hall only receives here. It doesn't spend anything.
+The hall only receives here. What it may spend is the next section, and off by default.
+
+## The hall's own payments
+
+Callers' top-ups and hall fees arrive at the hall key's address. By default they stay there, and you move them with a wallet. With `config/payments.json` the hall can make two kinds of payment by itself, and no other ([FBSP2V6](../protocols/FBSP2V6_SwapHall.md#the-halls-own-money)):
+
+```json
+{
+  "fapi": ["fapi.freecash.org", "fapi.cid.cash"],
+  "owner": {
+    "FCH": {"from": "10", "keep": "1"},
+    "DOGE": {"from": "1", "keep": "0"}
+  }
+}
+```
+
+- **`fapi`** lists the FCH servers the hall may pay. It then scans the chain under its own key. When its credit at one of them falls below 1% of that server's published minimum payment, it pays that minimum: at most 0.1 FCH, at most once a day for each server, only to its pinned address, and not again until the server has credited it, or for a week.
+- **`owner`** sets, for each coin of your pairs, from which balance on the hall pays you, and how much it keeps. Amounts are in coins, written as text. There is no address to set: the hall pays the owner its service has on chain, as both FCH sources report it, and only while the service still names this key.
+- Leave either part out to switch it off. Delete the file to switch off both. Restart the hall after a change.
+
+It needs the options of [step 6](UBUNTU.md#6-set-the-options): the hall key and its dealer connection, and `ELECTRUM_SERVERS` to pay in BCH.
+
+- **One payment at a time,** saved before it is sent. Only the same bytes are sent again, until the payment is 30 FCH, 10 BCH or 120 DOGE blocks deep. Only coins that deep are spent.
+- **Relaying never depends on it.** Payouts go out under a temporary key. If the hall's credit is used up and it has no money, one round can fail; then it scans under a temporary key again.
+- **See it** on the server with `curl http://127.0.0.1:8787/payments`: balances and credit in the smallest units, the payment on its way, and `problems`, which are also in the journal. Every payment is a line in `data/payments.jsonl`.
+- **Don't spend from the hall key with a wallet while this is on.** The hall waits until your transaction is final and then reports it as a stranger's.
+- **Keep `data/payments-FID.json`** when you move the hall or reset its records. It may hold a payment already sent. If it can't be read, the hall doesn't start: preserve it for review.
+- **The risk:** the key that holds this money is on an online server. Low thresholds keep small what a thief could take. After you publish a new hall key, the hall no longer moves what is left at the old one: move it with a wallet.
 
 ## User service problems
 

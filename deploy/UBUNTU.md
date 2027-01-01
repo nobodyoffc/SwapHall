@@ -1,6 +1,6 @@
 # Run your own SwapHall on Ubuntu
 
-A hall watches the FCH and BCH chains, and DOGE if you add it, for the swap dealers you admit. It shows wallets their reserves, orders and payments, and relays the payouts the dealers sign. It never holds customer money and never signs a transaction.
+A hall watches the FCH and BCH chains, and DOGE if you add it, for the swap dealers you admit. It shows wallets their reserves, orders and payments, and relays the payouts the dealers sign. It never holds customer money and never signs a payout. It can pay its own costs and its owner from the money it earns, if you switch that on.
 
 These steps take you from an empty server to a serving hall. Commands with `sudo` need an administrator; run everything else as one ordinary user. Never run the hall as root.
 
@@ -42,7 +42,7 @@ java -jar swaphall.jar --new-hall-key config/hall.key
 This prints the hall's `dealer` (its FID) and `dealerPubkey`. The private key stays in the file, readable only by you.
 
 - **Back the file up offline.** Whoever has it can pose as your hall. Without it you must publish a new key.
-- Payments for priced calls go to this FID, so move them out from time to time.
+- Payments for priced calls go to this FID. Move them out from time to time, or let the hall do it: see [the hall's own payments](REFERENCE.md#the-halls-own-payments), off by default.
 - Use a new key. Never use your owner key or a dealer's key here.
 
 ## 3. Publish the hall

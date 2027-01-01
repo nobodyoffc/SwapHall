@@ -113,7 +113,7 @@ final class MonitorSources {
     static Chain fch(ExecutorService pool,Head after,Set<String> addresses,Trace trace) throws Exception {
         FchPeer a=new FchPeer("fapi.freecash.org"), b=new FchPeer("fapi.cid.cash");
         trace.providers=List.of(a.host,b.host);
-        try (var session=new ReadSession()) {
+        try (var session=ReadSession.scans()) {
             // Bootstrap once per peer, then issue the two independent BASE tip queries concurrently.
             a.open(session);
             b.open(session);

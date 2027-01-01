@@ -26,6 +26,7 @@ public final class SwapHall {
                 var watches=Monitor.readPairs(dir).values();
                 Monitor.tokens(watches);
                 for (var c:watches) pairs+=" "+c.pair();
+                if (HallMoney.read(dir,Monitor.networks(watches))!=null) pairs+=", with the hall's own payments";
             }
             System.out.println("Read-only configuration valid for "+settings.mode()+pairs+" on 127.0.0.1:"+settings.port());
             return;

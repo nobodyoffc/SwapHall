@@ -1,6 +1,6 @@
 # SwapHall
 
-Standalone Java 17 and Maven project for the SwapHall observation service. The initial pair is FCH/BCH. It never signs a transaction and takes no wallet key. A deployed hall can relay payouts its dealers signed, when its operator turns that on.
+Standalone Java 17 and Maven project for the SwapHall observation service. The initial pair is FCH/BCH. It signs no payout and takes no dealer's or customer's key. A deployed hall can relay payouts its dealers signed, and pay its own FAPI servers and its owner from its own key, each only when its operator turns that on.
 
 **To run your own hall, follow the [Ubuntu guide](deploy/UBUNTU.md).** The [reference](deploy/REFERENCE.md) has the details. The rest of this page is for developers.
 

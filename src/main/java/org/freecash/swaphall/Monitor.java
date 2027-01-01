@@ -11,7 +11,7 @@ import static org.freecash.swaphall.Model.*;
 import static org.freecash.swaphall.MonitorSources.*;
 import static org.freecash.swaphall.MonitorStore.*;
 
-/** Continuous public monitoring. No wallet, credentials for signing, relay or provider recharge. */
+/** Continuous public monitoring. It signs nothing itself: {@link HallMoney} makes the hall's own payments, if the operator switched them on. */
 final class Monitor implements AutoCloseable {
     enum Mode { PROVIDERS, WATCH }
     /**
@@ -341,7 +341,7 @@ final class Monitor implements AutoCloseable {
                      var monitor=new Monitor(settings,store,null,Clock.systemUTC())) {
                     var one=new Pair("",null,null,store,monitor,null);
                     if (once) success=once(one);
-                    else loop(settings,List.of(one),Map.of(),data);
+                    else loop(settings,List.of(one),Map.of(),config,data);
                 }
             } else {
                 List<Pair> pairs=new ArrayList<>();
@@ -350,7 +350,7 @@ final class Monitor implements AutoCloseable {
                     var tokens=tokens(configs.values());
                     for (var c:configs.entrySet()) pairs.add(open(settings,c.getKey(),c.getValue(),data));
                     if (once) for (Pair p:pairs) success&=once(p);
-                    else loop(settings,pairs,tokens,data);
+                    else loop(settings,pairs,tokens,config,data);
                 } finally {
                     for (Pair p:pairs) { p.monitor().close(); p.fees().close(); p.ledger().close(); p.store().close(); }
                 }
@@ -396,7 +396,7 @@ final class Monitor implements AutoCloseable {
     /**
      * Dealer deliveries over FUDP, when SWAPHALL_FUDP_PORT and SWAPHALL_HALL_KEY_FILE are set and
      * the relay is on. The key file holds the hall key as 64 hex digits, readable by its owner only.
-     * The hall key holds no funds: it only identifies the hall to its dealers.
+     * It identifies the hall, and callers' top-ups and hall fees are paid to its address.
      */
     private static AutoCloseable fudpDelivery(List<Pair> pairs,List<HallHttp> https,Path data) throws Exception {
         String port=System.getenv("SWAPHALL_FUDP_PORT"), file=System.getenv("SWAPHALL_HALL_KEY_FILE");
@@ -406,14 +406,7 @@ final class Monitor implements AutoCloseable {
         }
         require(port!=null && file!=null && "on".equals(System.getenv("SWAPHALL_RELAY")),
                 "FUDP delivery needs SWAPHALL_FUDP_PORT, SWAPHALL_HALL_KEY_FILE and SWAPHALL_RELAY=on");
-        Path keyFile=Path.of(file);
-        var perms=Files.getPosixFilePermissions(keyFile);
-        require(perms.stream().noneMatch(x->x.name().startsWith("GROUP")||x.name().startsWith("OTHERS")),
-                "The hall key file must be readable by its owner only");
-        String hex=Files.readString(keyFile).trim();
-        require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
-        // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
-        byte[] key=java.util.HexFormat.of().parseHex(hex);
+        byte[] key=hallKey(file);
         String price=System.getenv("SWAPHALL_FAPI_PRICE_PER_KB");
         Pair first=pairs.get(0);
         if (price!=null) {
@@ -438,6 +431,16 @@ final class Monitor implements AutoCloseable {
         System.out.println("FUDP deliveries for "+fudp.fid()+" on UDP port "+port);
         return fudp;
     }
+    private static byte[] hallKey(String file) throws Exception {
+        Path keyFile=Path.of(file);
+        var perms=Files.getPosixFilePermissions(keyFile);
+        require(perms.stream().noneMatch(x->x.name().startsWith("GROUP")||x.name().startsWith("OTHERS")),
+                "The hall key file must be readable by its owner only");
+        String hex=Files.readString(keyFile).trim();
+        require(hex.matches("[0-9a-f]{64}"),"The hall key file must hold 64 lowercase hex digits");
+        // FUDP keeps the array it is given for the node's lifetime, so it gets its own.
+        return java.util.HexFormat.of().parseHex(hex);
+    }
 
     /** The rounds of one pair until shutdown. A frozen pair waits for the operator. */
     private void rounds(CountDownLatch shutdown) throws Exception {
@@ -451,7 +454,7 @@ final class Monitor implements AutoCloseable {
         }
     }
 
-    private static void loop(Settings settings,List<Pair> pairs,Map<String,String> tokens,Path data) throws Exception {
+    private static void loop(Settings settings,List<Pair> pairs,Map<String,String> tokens,Path config,Path data) throws Exception {
         CountDownLatch shutdown=new CountDownLatch(1), done=new CountDownLatch(1);
         Thread hook=new Thread(()->{
             for (Pair p:pairs) p.monitor().stopping=true;
@@ -481,6 +484,7 @@ final class Monitor implements AutoCloseable {
                     http.enableRelay(Monitor::broadcast,data.resolve("relays"+p.suffix()+".jsonl"));
                 }
             }
+            money(pairs,https,config,data,shutdown);
             fudp=fudpDelivery(pairs,https,data);
             List<Thread> threads=new ArrayList<>();
             List<Exception> failures=Collections.synchronizedList(new ArrayList<>());
@@ -510,6 +514,48 @@ final class Monitor implements AutoCloseable {
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
         }
+    }
+    static Set<Network> networks(Collection<Config> watches) {
+        Set<Network> out=EnumSet.noneOf(Network.class);
+        for (var c:watches) out.addAll(c.networks());
+        return out;
+    }
+    /** The hall's own payments in a thread of their own, if the operator wrote payments.json. */
+    private static void money(List<Pair> pairs,List<HallHttp> https,Path dir,Path data,CountDownLatch shutdown) throws Exception {
+        List<Config> configs=pairs.stream().map(Pair::config).filter(Objects::nonNull).toList();
+        var settings=configs.isEmpty()?null:HallMoney.read(dir,networks(configs));
+        if (settings==null) return;
+        String file=System.getenv("SWAPHALL_HALL_KEY_FILE"), servers=System.getenv("ELECTRUM_SERVERS");
+        require(file!=null,"config/payments.json needs SWAPHALL_HALL_KEY_FILE");
+        require(!settings.owner().containsKey(Network.BCH) || servers!=null && !servers.isBlank(),"Paying the owner in BCH needs ELECTRUM_SERVERS");
+        byte[] key=hallKey(file);
+        String fid=core.crypto.KeyTools.pubkeyToFchAddr(java.util.HexFormat.of().formatHex(core.crypto.KeyTools.prikeyToPubkey(key)));
+        Map<String,RawTx> known=new ConcurrentHashMap<>();
+        var money=new HallMoney(settings,configs,key,data,()->new HallMoneySource(fid,key,known),n->{
+            for (Pair p:pairs) if (p.config().networks().contains(n) && p.monitor().health().serving()) synchronized (p.ledger()) {
+                try { return p.ledger().status().tips().get(n).height(); }
+                catch (SQLException e) { return null; }
+            }
+            return null;
+        });
+        ReadSession.account=money;
+        for (var http:https) http.withMoney(money::status);
+        System.out.println("The hall's own payments are on, from "+money.fid());
+        var t=new Thread(()->{
+            List<String> told=List.of();
+            try {
+                // The first rounds come first.
+                for (int wait=60;!shutdown.await(wait,TimeUnit.SECONDS);wait=600) {
+                    try {
+                        var wrong=money.step(Instant.now().getEpochSecond());
+                        if (!wrong.equals(told)) wrong.forEach(System.err::println);
+                        told=wrong;
+                    } catch (Exception e) { System.err.println("The hall's own payments were not looked at ("+e.getClass().getSimpleName()+")"); }
+                }
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        },"swaphall-money");
+        t.setDaemon(true);
+        t.start();
     }
     /** Counts the fees beside the rounds: a slow source there must not delay a scan or a payout. */
     private static java.util.function.Consumer<Health> fees(Pair p,java.util.function.LongSupplier now) {

@@ -27,7 +27,7 @@ import static org.freecash.swaphall.Model.*;
  * for the {@link SwapComponent}, and reads the FCH chain for recharges from a pinned FAPI
  * server. Dealers use {@code swap_hall.deliver} and {@code swap_hall.status}; the older
  * {@code swaphall.delivery} and {@code swaphall.status} are retired. Nothing here signs or sends a
- * transaction: FAPI's settlement only keeps its own accounts.
+ * transaction: FAPI's settlement only keeps its own accounts, and {@link HallMoney} makes the hall's own payments.
  */
 final class HallFapi implements AutoCloseable {
     /** The FCH source the recharge scanner reads through. */
@@ -61,7 +61,8 @@ final class HallFapi implements AutoCloseable {
         String hallFid = node.getLocalFid();
         FapiClient upstream = null;
         if (upstreamUrl != null) {
-            upstreamSession = new ReadSession();
+            // Under the hall key where it pays its servers: a temporary key's free credit runs out in a few days.
+            upstreamSession = ReadSession.scans();
             var served = pairs.stream().map(SwapComponent.Pair::config).toList();
             upstream = upstreamSession.topUps(upstreamUrl, () -> served);
         } else upstreamSession = null;

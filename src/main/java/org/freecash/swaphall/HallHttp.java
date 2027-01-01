@@ -54,6 +54,10 @@ public final class HallHttp implements AutoCloseable {
     void withFees(FeeBook book) { fees=book; }
     Set<String> overdue() { return fees==null?Set.of():fees.overdue(); }
 
+    private java.util.function.Supplier<Object> money;
+    /** The hall's own payments, for the operator on the server only. */
+    void withMoney(java.util.function.Supplier<Object> status) { money=status; }
+
     private Relay.Broadcaster relay;
     private java.nio.file.Path relayLog;
 
@@ -120,6 +124,7 @@ public final class HallHttp implements AutoCloseable {
                 body.addProperty("diagnosticsVersion",2);
                 return ok(body);
             }
+            if ("/payments".equals(path)) return money==null?error(404,"The hall's own payments are off"):ok(money.get());
             if (ledger==null) return "/health".equals(path)?ok(monitor.get()):error(404,"No watch configured");
             synchronized (ledger) {
                 if (!monitor.get().serving()) return "/health".equals(path)
