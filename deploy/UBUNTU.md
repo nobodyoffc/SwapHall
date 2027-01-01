@@ -146,7 +146,7 @@ old=data-frozen-$(date +%F-%H%M) && mkdir "$old" && mv data/watch* "$old"/
 systemctl --user start swaphall-monitor
 ```
 
-The hall reads again from its starting blocks and refuses relays until it is current. `data/fapi` (your callers' credit) and `data/relays.jsonl` stay in place.
+The hall reads again from its starting blocks and refuses relays until it is current. `data/fapi` (your callers' credit), `data/fees*.db` (for how long dealers have owed their fees) and `data/relays.jsonl` stay in place.
 
 ### Add or change a dealer
 

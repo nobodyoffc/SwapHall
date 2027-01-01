@@ -126,7 +126,7 @@ The hall counts what each dealer owes it under [FBSP2V6](../protocols/FBSP2V6_Sw
 
 - **See the debts:** `swap_hall.fees` with the dealer's `sid`, or on the server `curl http://127.0.0.1:PORT/dealers/SID/fees`. `complete` is `false` while something could not be read.
 - **An overdue dealer** is left out of `swap_hall.dealers` and `swap_hall.pairs`, unless the caller adds `all: true` (on the server, `/dealers?all=true`). Its payouts, refunds and payment lookups go on as before.
-- **Only time in which the hall served the pair counts** towards the three days a dealer has. If a source fails or the two differ, no dealer becomes overdue. The hall can't tell that a dealer is settling a loss while both chains are read normally, so that time counts.
+- **Only time in which the hall served the pair counts** towards the three days a dealer has. If a source fails or the two differ, no dealer becomes overdue. After a freeze, three more days are left out, because a dealer may still be settling a loss from the reorganization when the hall reads on. Keep `fees.db` when you clear a freeze: it remembers both.
 - **Fee payments** come in through `swap_hall.deliver` and are written to `data/relays.jsonl` with the action `FEE` or `OWNERFEE`. They are not credited as the dealer's balance for priced calls.
 - **Keep `fees.db` in your backups.** If it is lost, the hall reads the rest again, but the three days start again, and a DOGE swap whose payment was mined under another ID is no longer counted.
 

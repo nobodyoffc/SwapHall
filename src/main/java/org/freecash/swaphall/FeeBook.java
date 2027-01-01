@@ -11,8 +11,8 @@ import static org.freecash.swaphall.Model.*;
 /**
  * What each dealer of one pair owes its hall (FBSP2V6, "Hall fees"). Computed from the hall's own ledger,
  * the bytes of the dealers' transactions and the published services. It keeps a file of its own, so the
- * ledger stays as it is; all but two things in it are read again if it is lost: for how long the hall has
- * served, and under which ID a renamed DOGE payment was first mined.
+ * ledger stays as it is; all but three things in it are read again if it is lost: for how long the hall has
+ * served, when it froze, and under which ID a renamed DOGE payment was first mined.
  *
  * Nothing here may hold up a swap. What can't be read leaves the last result standing, and a dealer is
  * overdue only when nothing is in doubt.
@@ -69,6 +69,7 @@ final class FeeBook implements AutoCloseable {
             s.execute("CREATE TABLE IF NOT EXISTS spends(net TEXT,txid TEXT,body TEXT NOT NULL,PRIMARY KEY(net,txid))");
             s.execute("CREATE TABLE IF NOT EXISTS services(sid TEXT PRIMARY KEY,time INTEGER,body TEXT NOT NULL)");
             s.execute("CREATE TABLE IF NOT EXISTS served(start INTEGER PRIMARY KEY,stop INTEGER NOT NULL)");
+            s.execute("CREATE TABLE IF NOT EXISTS held(start INTEGER PRIMARY KEY,stop INTEGER NOT NULL)");
             s.execute("CREATE TABLE IF NOT EXISTS renamed(id TEXT PRIMARY KEY,first TEXT NOT NULL)");
             try (var r=s.executeQuery("SELECT net,txid,body FROM spends")) {
                 while (r.next()) spends.put(r.getString(1)+"|"+r.getString(2),JSON.fromJson(r.getString(3),Spend.class));
@@ -121,9 +122,24 @@ final class FeeBook implements AutoCloseable {
         // A clock set back would overlap what is counted already.
         write("INSERT INTO served SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM served WHERE stop>=?)",now,now,now);
     }
+    /**
+     * The pair froze. A reorganization that took a recorded payment away always freezes it, and its dealer may
+     * still be settling the loss when the hall reads on. The hall can't see that, so it leaves out the three days
+     * a dealer has for it (FBSP1V6, "Reorganizations and frozen pairs"). Said again without having served since,
+     * as after a restart, it is the same freeze.
+     */
+    synchronized void froze(long now) throws SQLException {
+        long stop=Math.addExact(now,GRACE);
+        // One stretch for freezes that overlap, so no second is left out twice.
+        write("UPDATE held SET stop=? WHERE stop>=? AND start<=? AND start<(SELECT MAX(stop) FROM served)",stop,now,now);
+        write("INSERT INTO held SELECT ?,? WHERE NOT EXISTS(SELECT 1 FROM held WHERE stop>=? OR start>=COALESCE((SELECT MAX(stop) FROM served),0))",now,stop,now);
+    }
+    /** For how long the hall has served since then, without the time left out after a freeze. */
     private long served(long from) throws SQLException {
-        try (var p=db.prepareStatement("SELECT COALESCE(SUM(stop-MAX(start,?)),0) FROM served WHERE stop>?")) {
-            p.setLong(1,from); p.setLong(2,from);
+        try (var p=db.prepareStatement("""
+                SELECT COALESCE(SUM(s.stop-MAX(s.start,?)-(SELECT COALESCE(SUM(MAX(0,MIN(s.stop,h.stop)-MAX(s.start,h.start,?))),0) FROM held h)),0)
+                FROM served s WHERE s.stop>?""")) {
+            p.setLong(1,from); p.setLong(2,from); p.setLong(3,from);
             try (var r=p.executeQuery()) { r.next(); return r.getLong(1); }
         }
     }

@@ -492,6 +492,53 @@ class FeeTest {
         }
     }
 
+    @Test void theTimeToSettleALossAfterAFreezeDoesNotCount() throws Exception {
+        long day=86_400;
+        try (var w=due(Network.DOGE)) {
+            w.serve(2*day);
+            w.now+=day/4;   // The sources failed for a while before.
+            w.book.froze(w.now);
+            // The operator takes half a day, then the hall reads again. A restart while frozen changes nothing.
+            w.now+=day/4; w.book.froze(w.now);
+            w.now+=day/4;
+            w.serve(5*day/2);
+            assertEquals("DUE",w.debt(Network.FCH).state(),"three days from the freeze are left out");
+            w.close(); w.open();
+            w.serve(day-3600);
+            assertEquals("DUE",w.debt(Network.FCH).state(),"also after a restart");
+            w.serve(2*3600);
+            assertEquals("OVERDUE",w.debt(Network.FCH).state());
+            assertEquals(0,w.listed(Map.of()));
+        }
+        for (String f:List.of("db","fees.db")) for (String x:List.of("","-wal","-shm")) Files.deleteIfExists(dir.resolve(f+x));
+        try (var w=due(Network.DOGE)) {
+            // Two freezes a day apart: four days are left out, none of them twice.
+            w.serve(day);
+            w.book.froze(w.now);
+            w.serve(day);
+            w.book.froze(w.now);
+            w.serve(3*day+2*day-3600);
+            assertEquals("DUE",w.debt(Network.FCH).state());
+            w.serve(2*3600);
+            assertEquals("OVERDUE",w.debt(Network.FCH).state());
+        }
+    }
+
+    @Test void theRoundThatFreezesTellsTheFees() throws Exception {
+        try (var w=due(Network.DOGE)) {
+            w.serve(2*86_400);
+            java.util.function.Consumer<Monitor.Health> after=Monitor.fees(new Monitor.Pair("",w.config,w.ledger,null,null,w.book),()->w.now);
+            after.accept(new Monitor.Health("WATCH",false,true,false,"FROZEN",null,null,Map.of()));
+            w.serve(2*86_400);
+            // A failed source is no freeze.
+            after.accept(new Monitor.Health("WATCH",false,true,false,"PAUSED",null,null,Map.of()));
+            w.serve(86_400);
+            assertEquals("DUE",w.debt(Network.FCH).state());
+            w.serve(86_400+120);
+            assertEquals("OVERDUE",w.debt(Network.FCH).state());
+        }
+    }
+
     @Test void aPaymentReadWhileTheFeesAreCountedLeavesThemInDoubt() throws Exception {
         try (var w=due(Network.DOGE)) {
             String raw=w.fee(Network.FCH,new Coin(w.ledger.deposits().get(0).txid(),0),1,1_000_000_000,0);

@@ -323,7 +323,7 @@ final class Monitor implements AutoCloseable {
     }
 
     /** One pair's monitor with its own ledger, statistics and loopback port. A pair that stops leaves the others running. */
-    private record Pair(String suffix,Config config,Ledger ledger,MonitorStore store,Monitor monitor,FeeBook fees) {
+    record Pair(String suffix,Config config,Ledger ledger,MonitorStore store,Monitor monitor,FeeBook fees) {
         SwapComponent.Pair service(HallHttp http) {
             return new SwapComponent.Pair(config,http,http::deliverFrom,()->monitor.health().serving());
         }
@@ -558,9 +558,13 @@ final class Monitor implements AutoCloseable {
         t.start();
     }
     /** Counts the fees beside the rounds: a slow source there must not delay a scan or a payout. */
-    private static java.util.function.Consumer<Health> fees(Pair p,java.util.function.LongSupplier now) {
+    static java.util.function.Consumer<Health> fees(Pair p,java.util.function.LongSupplier now) {
         var busy=new java.util.concurrent.atomic.AtomicBoolean();
         return health->{
+            if (health.state().equals("FROZEN")) {
+                try { p.fees().froze(now.getAsLong()); }
+                catch (Exception e) { System.err.println("The freeze of "+p.config().pair()+" was not noted for the fees ("+e.getClass().getSimpleName()+")"); }
+            }
             if (!health.serving() || !busy.compareAndSet(false,true)) return;
             var t=new Thread(()->{
                 try { p.fees().update(true,now.getAsLong()); }
