@@ -31,9 +31,9 @@ import static org.freecash.swaphall.Model.*;
  */
 final class SwapComponent implements FapiComponent {
     static final String TYPE = "SWAP_HALL@No1_NrC7";
-    static final Set<String> FREE = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.status", "swap_hall.deliver");
+    static final Set<String> FREE = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.fees", "swap_hall.status", "swap_hall.deliver");
     /** The free reads anyone may make, rate-limited because nothing pays for them (FBSP2V4). */
-    static final Set<String> LIMITED = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment");
+    static final Set<String> LIMITED = Set.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.fees");
     static final int PER_PEER_PER_MINUTE = 60, ALL_PER_MINUTE = 600;
 
     /** One pair the hall serves, with its own ledger behind {@code reads}. */
@@ -90,7 +90,7 @@ final class SwapComponent implements FapiComponent {
     @Override public String getName() { return "SWAP_HALL"; }
 
     @Override public List<String> getApiList() {
-        return List.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.history", "swap_hall.status", "swap_hall.deliver");
+        return List.of("swap_hall.pairs", "swap_hall.health", "swap_hall.dealers", "swap_hall.payment", "swap_hall.history", "swap_hall.fees", "swap_hall.status", "swap_hall.deliver");
     }
 
     @Override public void initialize(FapiServer server) {
@@ -107,17 +107,30 @@ final class SwapComponent implements FapiComponent {
             JsonObject p = params(request);
             HallHttp.Response r = switch (request.getApi()) {
                 case "swap_hall.pairs" -> {
+                    boolean all = all(p);
                     var list = new java.util.ArrayList<Map<String, Object>>();
-                    for (var e : pairs.entrySet()) list.add(Map.of("pair", e.getKey(), "serving", e.getValue().serving().getAsBoolean(),
-                            "dealers", e.getValue().config().dealers().stream().map(Dealer::sid).toList()));
+                    for (var e : pairs.entrySet()) {
+                        var late = e.getValue().reads().overdue();
+                        var row = new LinkedHashMap<String, Object>();
+                        row.put("pair", e.getKey());
+                        row.put("serving", e.getValue().serving().getAsBoolean());
+                        row.put("dealers", e.getValue().config().dealers().stream().map(Dealer::sid).filter(x -> all || !late.contains(x)).toList());
+                        if (all && !late.isEmpty()) row.put("feeOverdue", late.stream().sorted().toList());
+                        list.add(row);
+                    }
                     yield new HallHttp.Response(200, Map.of("pairs", list));
                 }
                 case "swap_hall.health" -> pair(p, null).reads().answer("/health", null);
-                case "swap_hall.dealers" -> pair(p, null).reads().answer("/dealers", null);
+                case "swap_hall.dealers" -> pair(p, null).reads().answer("/dealers", all(p) ? "all=true" : null);
                 case "swap_hall.payment" -> {
                     String network = text(p, "network"), txid = text(p, "txid");
                     require(network.matches("FCH|BCH|DOGE") && txid.matches("[0-9a-f]{64}"), "Invalid payment");
                     yield pair(p, network).reads().answer("/payments/" + network + "/" + txid, null);
+                }
+                case "swap_hall.fees" -> {
+                    String sid = text(p, "sid");
+                    require(sid.matches("[0-9a-f]{64}"), "Invalid dealer");
+                    yield bySid.getOrDefault(sid, pairs.values().iterator().next()).reads().answer("/dealers/" + sid + "/fees", null);
                 }
                 case "swap_hall.history" -> {
                     String sid = text(p, "sid");
@@ -177,6 +190,14 @@ final class SwapComponent implements FapiComponent {
         JsonElement e = JSON.toJsonTree(o);
         require(e.isJsonObject(), "Parameters must be an object");
         return e.getAsJsonObject();
+    }
+
+    /** Whether dealers with an overdue hall fee are asked for too. */
+    private static boolean all(JsonObject p) {
+        if (!p.has("all")) return false;
+        String v = text(p, "all");
+        require(v.equals("true") || v.equals("false"), "Invalid all");
+        return v.equals("true");
     }
 
     private static String text(JsonObject p, String key) {

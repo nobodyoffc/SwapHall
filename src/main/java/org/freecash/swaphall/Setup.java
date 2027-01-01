@@ -31,6 +31,9 @@ final class Setup {
     static final String DEALER_DID="0f7de57eea08886f0b5e008158b6045b688e44876e8f189ee9f07ab71aead414";
     /** FBSP1V5: the first dealer rules that include FCH/DOGE. */
     static final String DEALER_V5_DID="1e11f20604ca62e7e5690b3a7c58845d6f106921a4cdb66ce9d3f673f39e14b8";
+    /** FBSP1V6 and FBSP2V6: how a dealer pays its hall, and what the hall collects. */
+    static final String DEALER_V6_DID="44e1c2221da760b4f85fd539fd8248a7500d0e868c73afaf8683085e269e8337",
+            HALL_V6_DID="ba3ba076a464c3b287984509c77e632a79adc69dedd290cea7a712caa260119b";
     /** The dealer rules a pair needs. */
     static String dealerDid(Network quote) { return quote==Network.BCH?DEALER_DID:DEALER_V5_DID; }
     /** How far behind the lower tip a new hall starts: each chain's own reorganization protection. */
@@ -137,7 +140,7 @@ final class Setup {
     interface Times { List<Long> read(long from,long to) throws Exception; }
 
     /** Every publication and update of a service, oldest first, as one FAPI server reports them. */
-    private static List<data.feipData.ServiceHistory> history(FapiClient c,String sid) {
+    static List<data.feipData.ServiceHistory> history(FapiClient c,String sid) {
         var q=new data.apipData.Fcdsl();
         q.setEntity(constants.IndicesNames.SERVICE_HISTORY);
         q.addNewQuery().addNewTerms().addNewFields("sid").addNewValues(sid);

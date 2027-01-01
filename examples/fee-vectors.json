@@ -1,0 +1,128 @@
+{
+  "description": "Fictional fee payment references and amounts for FBSP1V6. A reference is SHA-256 of MySwap/1|dealerSid|asset|hallSid|number|fee, or of MySwap/1|dealerSid|asset|dealerSid|number|ownerfee. No actual chain transactions.",
+  "references": [
+    {
+      "dealerSid": "607efa3be133d4919d91dd5466d22ca7b370964c044b56b1084fd0fdd045a79f",
+      "asset": "FCH",
+      "hallSid": "d3f07db3e73399aa0d70a7f3e312537d907624bc64743b169e5ba9ae317bd2a2",
+      "number": "1",
+      "fee": "b8f39a3eead69f5a8ae839372af415335141b3c9ffe94852bf5f1b8aaf5a80d2",
+      "ownerfee": "9cd12148625a50567ebfcdf97c1be55cf2d4be23f4299c6a1894b47e170b3672"
+    },
+    {
+      "dealerSid": "607efa3be133d4919d91dd5466d22ca7b370964c044b56b1084fd0fdd045a79f",
+      "asset": "FCH",
+      "hallSid": "d3f07db3e73399aa0d70a7f3e312537d907624bc64743b169e5ba9ae317bd2a2",
+      "number": "2",
+      "fee": "10727596d591ccd63f18602843f7f8aadfb0e9ff24fc57db75c8872b243efbb3",
+      "ownerfee": "55af74c95c1c907975c5628bb744e2cdb0ef1ba8d938b569344eca89bc6bcd97"
+    },
+    {
+      "dealerSid": "607efa3be133d4919d91dd5466d22ca7b370964c044b56b1084fd0fdd045a79f",
+      "asset": "DOGE",
+      "hallSid": "d3f07db3e73399aa0d70a7f3e312537d907624bc64743b169e5ba9ae317bd2a2",
+      "number": "1",
+      "fee": "6ea5640c8fac424e8cd6c1e2273d2f778b1ace61dc764c6790b8988a89bb7dfc",
+      "ownerfee": "79e2138ff792f441e21f4e4c5d778a2653b8fbaefbc02023c524e27e660478ea"
+    },
+    {
+      "dealerSid": "607efa3be133d4919d91dd5466d22ca7b370964c044b56b1084fd0fdd045a79f",
+      "asset": "FCH",
+      "hallSid": "ff09114427d57c9d471ba5f438fc6cdc3f266cecf9aee54d1d76cf5b34e24f2a",
+      "number": "1",
+      "fee": "ae027abbd31e078fc900730f92b5cf791aa858b234ba02af54d558560a68c3d6",
+      "ownerfee": "9cd12148625a50567ebfcdf97c1be55cf2d4be23f4299c6a1894b47e170b3672"
+    },
+    {
+      "dealerSid": "3bd5783073b14f3c175c1c9bd06839f8265000503916989b67bcc44a9a809acb",
+      "asset": "BCH",
+      "hallSid": "d3f07db3e73399aa0d70a7f3e312537d907624bc64743b169e5ba9ae317bd2a2",
+      "number": "10",
+      "fee": "d8a7c5e8128c579ed693325f124ef3cc53f407e547f8335bc8a55e51fe99b5f6",
+      "ownerfee": "26c0d0a0d5139ffe7c3545be66a9e5b59a0dc37830d1e293dc8bf4f97c5e55e1"
+    }
+  ],
+  "minimums": [
+    {
+      "asset": "FCH",
+      "feeRate": "1",
+      "feeMinimum": "1000000000",
+      "counts": "1000000000"
+    },
+    {
+      "asset": "BCH",
+      "feeRate": "1",
+      "feeMinimum": "50000",
+      "counts": "50000"
+    },
+    {
+      "asset": "DOGE",
+      "feeRate": "2000",
+      "feeMinimum": "100000000",
+      "counts": "100000000"
+    },
+    {
+      "asset": "FCH",
+      "feeRate": "1",
+      "feeMinimum": "20000",
+      "counts": "29400"
+    },
+    {
+      "asset": "DOGE",
+      "feeRate": "2000",
+      "feeMinimum": "60199999",
+      "counts": "60200000"
+    }
+  ],
+  "amounts": [
+    {
+      "name": "twenty swaps of 1,000 FCH",
+      "inputs": [
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000",
+        "100000000000"
+      ],
+      "swapFee": "20",
+      "hallFee": "5",
+      "ownerEarned": "4000000000",
+      "hallEarned": "1000000000",
+      "payment": {
+        "inputCoins": "1",
+        "bytes": "328",
+        "networkFee": "328",
+        "hallOutput": "1000000000",
+        "ownerOutput": "3999999672"
+      }
+    },
+    {
+      "name": "floors are taken per swap",
+      "inputs": [
+        "1999",
+        "1999",
+        "1999",
+        "100000"
+      ],
+      "swapFee": "20",
+      "hallFee": "5",
+      "ownerEarned": "209",
+      "hallEarned": "50"
+    }
+  ]
+}

@@ -67,6 +67,8 @@ final class Monitor implements AutoCloseable {
     private BchElectrum bchElectrum;
     private volatile Health health;
     private volatile boolean stopping;
+    /** Told each round's outcome. Must return at once. */
+    private java.util.function.Consumer<Health> afterRound=h->{};
     private long lastBch=Long.MIN_VALUE;
     private boolean bchCurrent;
 
@@ -321,7 +323,7 @@ final class Monitor implements AutoCloseable {
     }
 
     /** One pair's monitor with its own ledger, statistics and loopback port. A pair that stops leaves the others running. */
-    private record Pair(String suffix,Config config,Ledger ledger,MonitorStore store,Monitor monitor) {
+    private record Pair(String suffix,Config config,Ledger ledger,MonitorStore store,Monitor monitor,FeeBook fees) {
         SwapComponent.Pair service(HallHttp http) {
             return new SwapComponent.Pair(config,http,http::deliverFrom,()->monitor.health().serving());
         }
@@ -337,7 +339,7 @@ final class Monitor implements AutoCloseable {
             if (settings.mode()==Mode.PROVIDERS) {
                 try (var store=new MonitorStore(data.resolve("providers-metrics.db"),binding(settings,null));
                      var monitor=new Monitor(settings,store,null,Clock.systemUTC())) {
-                    var one=new Pair("",null,null,store,monitor);
+                    var one=new Pair("",null,null,store,monitor,null);
                     if (once) success=once(one);
                     else loop(settings,List.of(one),Map.of(),data);
                 }
@@ -350,7 +352,7 @@ final class Monitor implements AutoCloseable {
                     if (once) for (Pair p:pairs) success&=once(p);
                     else loop(settings,pairs,tokens,data);
                 } finally {
-                    for (Pair p:pairs) { p.monitor().close(); p.ledger().close(); p.store().close(); }
+                    for (Pair p:pairs) { p.monitor().close(); p.fees().close(); p.ledger().close(); p.store().close(); }
                 }
             }
         }
@@ -366,7 +368,8 @@ final class Monitor implements AutoCloseable {
         Ledger db=null;
         try {
             db=new Ledger(ledgerPath,watch,true);
-            return new Pair(suffix,watch,db,store,new Monitor(settings,store,db,Clock.systemUTC()));
+            var fees=new FeeBook(data.resolve("fees"+suffix+".db"),db,FeeSource::new,2L*settings.intervalSeconds()+30);
+            return new Pair(suffix,watch,db,store,new Monitor(settings,store,db,Clock.systemUTC()),fees);
         } catch (Exception e) {
             if (db!=null) db.close();
             store.close();
@@ -441,6 +444,7 @@ final class Monitor implements AutoCloseable {
         while (!stopping) {
             var status=poll(live);
             System.out.println(JSON.toJson(status));
+            afterRound.accept(status);
             if (status.state().equals("FROZEN")) { shutdown.await(); return; }
             long wait=Math.max(1,status.totals().retryAfter()-now());
             if (shutdown.await(wait,TimeUnit.SECONDS)) return;
@@ -465,6 +469,10 @@ final class Monitor implements AutoCloseable {
                 if (p.config()!=null) own.keySet().retainAll(p.config().dealers().stream().map(Dealer::sid).toList());
                 var http=new HallHttp(p.ledger(),settings.port()+i,own,Clock.systemUTC(),p.monitor()::health);
                 https.add(http);
+                if (p.fees()!=null) {
+                    http.withFees(p.fees());
+                    p.monitor().afterRound=fees(p,p.monitor()::now);
+                }
                 if (relay) {
                     String servers=System.getenv("ELECTRUM_SERVERS");
                     // BCH is broadcast through Electrum only: without it, the first BCH payout would fail.
@@ -502,6 +510,21 @@ final class Monitor implements AutoCloseable {
             done.countDown();
             try { Runtime.getRuntime().removeShutdownHook(hook); } catch (IllegalStateException ignored) {}
         }
+    }
+    /** Counts the fees beside the rounds: a slow source there must not delay a scan or a payout. */
+    private static java.util.function.Consumer<Health> fees(Pair p,java.util.function.LongSupplier now) {
+        var busy=new java.util.concurrent.atomic.AtomicBoolean();
+        return health->{
+            if (!health.serving() || !busy.compareAndSet(false,true)) return;
+            var t=new Thread(()->{
+                try { p.fees().update(true,now.getAsLong()); }
+                catch (Exception e) {
+                    if (!p.monitor().stopping) System.err.println("Fees of "+p.config().pair()+" not read in full ("+e.getClass().getSimpleName()+"). No dealer becomes overdue meanwhile");
+                } finally { busy.set(false); }
+            },"swaphall-fees"+p.suffix());
+            t.setDaemon(true);
+            t.start();
+        };
     }
     private void stopped() {
         var h=health;

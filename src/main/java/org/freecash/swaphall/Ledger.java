@@ -364,6 +364,61 @@ public final class Ledger implements AutoCloseable {
         return e == null ? null : e.named(p[2]);
     }
 
+    /** A transaction of a watched address, with its block. */
+    record Moved(Network network, long height, long time, Movement tx) {}
+
+    /** Every transaction that spent a coin of a dealer address, oldest first on each chain. */
+    synchronized List<Moved> dealerSpends() throws SQLException {
+        List<Moved> out = new ArrayList<>();
+        for (Network n : config.networks()) {
+            var watches = config.watches(n);
+            try (PreparedStatement ps = statement("""
+                    SELECT m.height,b.time,m.body FROM movements m JOIN blocks b ON b.net=m.net AND b.height=m.height
+                    WHERE m.net=? AND json_array_length(m.body,'$.inputs')>0 ORDER BY m.height,json_extract(m.body,'$.position')
+                    """,n); ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Movement tx = JSON.fromJson(rs.getString(3),Movement.class);
+                    if (tx.inputs().stream().anyMatch(l -> watches.get(l.address()).role() == Role.DEALER))
+                        out.add(new Moved(n,rs.getLong(1),rs.getLong(2),tx));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Every customer payment to a dealer, whatever became of it. */
+    synchronized List<Event> deposits() throws SQLException {
+        List<Event> out = new ArrayList<>();
+        try (PreparedStatement ps = statement("SELECT body FROM events WHERE json_extract(body,'$.kind')='PAYMENT' ORDER BY id");
+             ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) out.add(JSON.fromJson(rs.getString(1),Event.class));
+        }
+        return out;
+    }
+
+    /** A block's time, or null outside the observed range. */
+    synchronized Long time(Network n, long height) throws SQLException {
+        String t = one("SELECT time FROM blocks WHERE net=? AND height=? AND time>0",n,height);
+        return t == null ? null : Long.valueOf(t);
+    }
+
+    /** The highest FCH block not younger than {@code time}; the first observed one if all are. */
+    synchronized long fchHeight(long time) throws SQLException {
+        return Long.parseLong(one("SELECT height FROM blocks WHERE net='FCH' AND time<=? ORDER BY height DESC LIMIT 1",time));
+    }
+
+    /** What names a mined DOGE transaction whatever its ID, or null. */
+    synchronized String print(String txid) throws SQLException {
+        return one("SELECT json_extract(body,'$.print') FROM movements WHERE net='DOGE' AND txid=?",txid);
+    }
+
+    /** What a mined output pays a watched address, or null. */
+    synchronized Leg credit(Network n, String txid, int index) throws SQLException {
+        String body = one("SELECT body FROM movements WHERE net=? AND txid=?",n,txid);
+        return body == null ? null : JSON.fromJson(body,Movement.class).outputs().stream()
+                .filter(l -> l.index() == index).findFirst().orElse(null);
+    }
+
     private long units(Network n, String address) throws SQLException {
         return Long.parseLong(one("SELECT units FROM balances WHERE net=? AND address=?",n,address));
     }

@@ -56,6 +56,11 @@ final class ReadSession implements AutoCloseable {
         return open(url,pin(url));
     }
 
+    /** The same pinned server for the top-up scan, which must tell a dealer's hall fee from a top-up. */
+    FapiClient topUps(String url,java.util.function.Supplier<List<Model.Config>> pairs) throws IOException {
+        return new FeeSource.TopUps(node,registry(url),pairs);
+    }
+
     /** A FAPI server at any address, which must answer under the identity its owner published. */
     FapiClient open(String url,Pin pin) throws IOException {
         FapiClient connected = FapiClient.bootstrapFromUrl(node,url,null,4500,4500);

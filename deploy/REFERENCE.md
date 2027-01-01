@@ -114,10 +114,23 @@ FUDP encrypts every packet between the caller's key and the hall key, and names 
 |---|---|---|
 | `swap_hall.health`, `swap_hall.dealers`, `swap_hall.payment` (`network`, `txid`) | anyone | free |
 | `swap_hall.history` (`sid`, `after`, `limit`) | anyone | per KB |
+| `swap_hall.fees` (`sid`) | anyone | free |
 | `swap_hall.status`, `swap_hall.deliver` | the hall's registered dealers | free |
 
-The free reads (`health`, `dealers`, `payment`) answer each peer at most 60 times a minute and all peers together at most 600 times, then 429; the dealers' calls are not limited. Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
+The free reads (`pairs`, `health`, `dealers`, `payment`, `fees`) answer each peer at most 60 times a minute and all peers together at most 600 times, then 429; the dealers' calls are not limited. Priced calls use FAPI's own accounts: a caller tops up by paying the hall's FID, which the server
 learns from the pinned upstream `fapi.cid.cash`. The dealer's `swap_hall.status` and `swap_hall.deliver` replace the retired `swaphall.status` and `swaphall.delivery`.
+
+## Hall fees
+
+The hall counts what each dealer owes it under [FBSP2V6](../protocols/FBSP2V6_SwapHall.md#hall-fees), in `data/fees.db` (and `fees-doge.db` or `fees-bch.db`). It collects nothing until both services are updated on chain: the hall's lists FBSP2V6 with `params.feeMinimums`, and the dealer's lists FBSP1V6. There is nothing to configure: the hall reads both services from its two FCH sources about once an hour.
+
+- **See the debts:** `swap_hall.fees` with the dealer's `sid`, or on the server `curl http://127.0.0.1:PORT/dealers/SID/fees`. `complete` is `false` while something could not be read.
+- **An overdue dealer** is left out of `swap_hall.dealers` and `swap_hall.pairs`, unless the caller adds `all: true` (on the server, `/dealers?all=true`). Its payouts, refunds and payment lookups go on as before.
+- **Only time in which the hall served the pair counts** towards the three days a dealer has. If a source fails or the two differ, no dealer becomes overdue. The hall can't tell that a dealer is settling a loss while both chains are read normally, so that time counts.
+- **Fee payments** come in through `swap_hall.deliver` and are written to `data/relays.jsonl` with the action `FEE` or `OWNERFEE`. They are not credited as the dealer's balance for priced calls.
+- **Keep `fees.db` in your backups.** If it is lost, the hall reads the rest again, but the three days start again, and a DOGE swap whose payment was mined under another ID is no longer counted.
+
+The hall only receives here. It doesn't spend anything.
 
 ## User service problems
 

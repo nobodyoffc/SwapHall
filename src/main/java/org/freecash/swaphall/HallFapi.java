@@ -62,7 +62,8 @@ final class HallFapi implements AutoCloseable {
         FapiClient upstream = null;
         if (upstreamUrl != null) {
             upstreamSession = new ReadSession();
-            upstream = upstreamSession.registry(upstreamUrl);
+            var served = pairs.stream().map(SwapComponent.Pair::config).toList();
+            upstream = upstreamSession.topUps(upstreamUrl, () -> served);
         } else upstreamSession = null;
 
         Service service = new Service();

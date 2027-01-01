@@ -49,6 +49,11 @@ public final class HallHttp implements AutoCloseable {
         server.createContext("/",this::handle);
         server.setExecutor(workers);
     }
+    private FeeBook fees;
+    /** The dealers' fee debts: overdue ones leave the lists, and fee payments are relayed. */
+    void withFees(FeeBook book) { fees=book; }
+    Set<String> overdue() { return fees==null?Set.of():fees.overdue(); }
+
     private Relay.Broadcaster relay;
     private java.nio.file.Path relayLog;
 
@@ -61,7 +66,7 @@ public final class HallHttp implements AutoCloseable {
     /** The reads wallets get through the SWAP_HALL component: no diagnostics, order feed, hints or deliveries. */
     static boolean publicPath(String path) {
         return path.equals("/health") || path.equals("/dealers") || path.matches("/dealers/[0-9a-f]{64}/history")
-                || path.matches("/payments/(FCH|BCH|DOGE)/[0-9a-f]{64}");
+                || path.matches("/payments/(FCH|BCH|DOGE)/[0-9a-f]{64}|/dealers/[0-9a-f]{64}/fees");
     }
 
     public int port() { return server.getAddress().getPort(); }
@@ -157,7 +162,27 @@ public final class HallHttp implements AutoCloseable {
         if ("/dealers".equals(path)) {
             synchronized (ledger) {
                 Status status = ledger.status();
-                return observation(status,Map.of("status",status,"dealers",ledger.listings()));
+                require(query==null || query.equals("all=true"),"Invalid parameter");
+                var late=overdue();
+                var list=new JsonArray();
+                for (Listing l:ledger.listings()) {
+                    boolean out=late.contains(l.service().sid());
+                    if (out && query==null) continue;
+                    var row=JSON.toJsonTree(l).getAsJsonObject();
+                    if (out) row.addProperty("feeOverdue",true);
+                    list.add(row);
+                }
+                return observation(status,Map.of("status",status,"dealers",list));
+            }
+        }
+        if (path.matches("/dealers/[0-9a-f]{64}/fees")) {
+            if (fees==null) return error(503,"Fees not computed");
+            synchronized (ledger) {
+                Status status=ledger.status();
+                var body=fees.fees(path.split("/")[2]);
+                if (body==null) return error(404,"Unknown dealer");
+                body.put("status",status);
+                return observation(status,body);
             }
         }
         if (path.matches("/payments/(FCH|BCH|DOGE)/[0-9a-f]{64}")) {
@@ -213,24 +238,51 @@ public final class HallHttp implements AutoCloseable {
         try {
             JsonElement message=JsonParser.parseString(new String(body,UTF_8));
             require(message.isJsonObject(),"Expected JSON");
+            if (FeeRelay.names(message.getAsJsonObject())) return deliverFee(sid,FeeRelay.parse(message.getAsJsonObject()));
             r=Relay.parse(message.getAsJsonObject());
         } catch (RuntimeException e) {
             return error(400,"Invalid delivery");
         }
         Event order;
+        boolean renamed=false;
         synchronized (ledger) {
             if (!monitor.get().serving()) return error(503,"Waiting for both monitored chains");
             order=ledger.order(sid,r.order());
             if (order==null && r.deposit()!=null) {
                 try { order=ledger.renamedOrder(sid,r.order(),HexFormat.of().parseHex(r.deposit())); }
                 catch (IllegalArgumentException e) { return error(422,e.getMessage()); }
+                renamed=order!=null;
             }
         }
         if (order==null) return error(404,"Unknown order");
         try {
             var record=Relay.relay(ledger.config(),order,r,relay,relayLog);
+            if (renamed) remember(order);
             return new Response(Boolean.TRUE.equals(record.get("relayed"))?200:502,record);
         } catch (IllegalArgumentException e) {
+            return error(422,e.getMessage());
+        } catch (Exception e) {
+            return error(500,"Relay failed");
+        }
+    }
+
+    /** The fee book counts this swap by the ID its payment was first mined under. Its failure is no reason to hold a payout. */
+    private void remember(Event order) {
+        if (fees==null) return;
+        try {
+            for (Event e:ledger.deposits()) if (e.sid().equals(order.sid()) && e.network()==order.network() && e.block().equals(order.block())
+                    && e.position()==order.position() && e.output()==order.output()) fees.renamed(e.id(),order.txid());
+        } catch (SQLException | RuntimeException e) { System.err.println("A renamed payment's fee is not counted yet ("+e.getClass().getSimpleName()+")"); }
+    }
+
+    private Response deliverFee(String sid,FeeRelay.Request r) {
+        if (fees==null || !monitor.get().serving()) return error(503,"Waiting for both monitored chains");
+        try {
+            var record=FeeRelay.relay(fees,sid,r,relay,relayLog);
+            return new Response(Boolean.TRUE.equals(record.get("relayed"))?200:502,record);
+        } catch (FeeRelay.Later e) {
+            return error(503,e.getMessage());
+        } catch (IllegalArgumentException | EvidenceAudit.Conflict | EvidenceAudit.Missing | ArithmeticException e) {
             return error(422,e.getMessage());
         } catch (Exception e) {
             return error(500,"Relay failed");

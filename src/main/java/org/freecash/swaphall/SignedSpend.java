@@ -92,7 +92,7 @@ final class SignedSpend {
         return new Spend(List.copyOf(keys),outputs,value);
     }
 
-    private static boolean valid(byte[] hash, byte[] pub, byte[] signature) {
+    static boolean valid(byte[] hash, byte[] pub, byte[] signature) {
         try {
             if (signature.length==64) return SchnorrSignature.schnorr_verify(hash,pub,signature);
             var der=ECKey.ECDSASignature.decodeFromDER(signature);
