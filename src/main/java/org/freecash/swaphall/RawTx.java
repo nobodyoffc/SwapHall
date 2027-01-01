@@ -94,8 +94,14 @@ record RawTx(List<Outpoint> inputs,List<BchTransfer.Output> outputs) {
             out.add(HexFormat.of().formatHex(b,from,r.at));
             if ((version&0x100)==0) continue;
             r.skip(4);
-            for (long n=r.varint();n>0;n--) { r.skip(36); r.skip(Math.toIntExact(r.varint())); r.skip(4); }
+            // A block reward has an input, so a zero here marks SegWit's layout: witnesses follow the outputs.
+            boolean witness=r.at+1<b.length && b[r.at]==0 && b[r.at+1]==1;
+            if (witness) r.skip(2);
+            long inputs=r.varint();
+            for (long n=inputs;n>0;n--) { r.skip(36); r.skip(Math.toIntExact(r.varint())); r.skip(4); }
             for (long n=r.varint();n>0;n--) { r.skip(8); r.skip(Math.toIntExact(r.varint())); }
+            if (witness) for (long n=inputs;n>0;n--)
+                for (long items=r.varint();items>0;items--) r.skip(Math.toIntExact(r.varint()));
             r.skip(4+32);
             for (int branch=0;branch<2;branch++) { r.skip(Math.toIntExact(32*r.varint())); r.skip(4); }
             r.skip(80);
