@@ -2,6 +2,7 @@ package org.freecash.swaphall;
 
 import com.google.gson.*;
 import core.crypto.KeyTools;
+import core.fch.SchnorrSignature;
 import data.feipData.ServiceHistory;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -346,7 +347,7 @@ final class HallMoney implements ReadSession.Account {
     private void send(Source source,Pending p) {
         // Refused where it is already known: only a block settles it.
         try { source.send(p.network,p.hex); }
-        catch (Exception e) { System.err.println("The hall's payment "+p.txid+" was not taken ("+e.getClass().getSimpleName()+"). It is sent again"); }
+        catch (Exception e) { System.err.println("The hall's payment "+p.txid+" was not taken ("+why(e)+"). It is sent again"); }
     }
 
     private void follow(Source source,long now) throws Exception {
@@ -373,6 +374,12 @@ final class HallMoney implements ReadSession.Account {
             state.pending=null;
             record(own!=null?"SETTLED":"REPLACED",found.txid(),now,p);
             if (own==null) problem("Another transaction spent the hall's "+p.network+". Who else holds the hall key?");
+        } else if (found==null && p.network==Network.FCH && !schnorr(p.hex)) {
+            // An earlier version signed FCH with ECDSA. No FCH block can hold that, so its coins are free again.
+            for (String host:p.paid.keySet()) { state.awaited.remove(host); state.lastPaid.remove(host); }
+            state.pending=null;
+            record("DROPPED",p.txid,now,p);
+            System.err.println("The hall's payment "+p.txid+" can't be mined: FCH takes only Schnorr signatures. It is signed again");
         } else if (found==null) {
             send(source,p);
             if (now-p.sentAt>=UNMINED_LATE) problem("The hall's payment "+p.txid+" is still not mined");
@@ -415,14 +422,22 @@ final class HallMoney implements ReadSession.Account {
         for (int i=0;i<coins.size();i++) {
             var hash=n==Network.DOGE?tx.hashForSignature(i,lock,type)
                     :tx.hashForWitnessSignature(i,lock,shade.bitcoinj159.core.Coin.valueOf(coins.get(i).units()),type);
-            byte[] der=signer.sign(hash).toCanonicalised().encodeToDER(), sig=Arrays.copyOf(der,der.length+1);
-            sig[der.length]=type;
-            require(SignedSpend.valid(hash.getBytes(),signer.getPubKey(),der),"The signature does not verify");
+            // FCH nodes take only Schnorr signatures, BCH nodes both kinds, DOGE nodes only ECDSA.
+            byte[] plain=n==Network.DOGE?signer.sign(hash).toCanonicalised().encodeToDER()
+                    :SchnorrSignature.schnorr_sign(hash.getBytes(),signer.getPrivKey());
+            byte[] sig=Arrays.copyOf(plain,plain.length+1);
+            sig[plain.length]=type;
+            require(SignedSpend.valid(hash.getBytes(),signer.getPubKey(),plain),"The signature does not verify");
             tx.getInput(i).setScriptSig(new ScriptBuilder().data(sig).data(signer.getPubKey()).build());
         }
         byte[] raw=tx.bitcoinSerialize();
         require(raw.length*rate(n)<=fee,"The payment is larger than its fee assumes");
         return HexFormat.of().formatHex(raw);
+    }
+    /** Whether every input is signed as an FCH node asks: 64 bytes of Schnorr and the hash type. */
+    private static boolean schnorr(String hex) {
+        return SignedSpend.decode(BlockProof.hash(HexFormat.of().parseHex(hex)),hex).getInputs().stream()
+                .allMatch(i->i.getScriptBytes().length>0 && i.getScriptBytes()[0]==65);
     }
     private static long sum(List<Coin> coins) { return coins.stream().mapToLong(Coin::units).reduce(0,Math::addExact); }
     static String coins(long units) { return BigDecimal.valueOf(units,8).stripTrailingZeros().toPlainString(); }

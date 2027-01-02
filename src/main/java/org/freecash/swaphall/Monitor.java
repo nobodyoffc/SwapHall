@@ -600,6 +600,8 @@ final class Monitor implements AutoCloseable {
                 try {
                     String id=session.registry("fudp://"+host+":8500").broadcastTx(raw);
                     if (id!=null && id.matches("[0-9a-f]{64}")) return id;
+                    String said=id==null?"no answer":id.replaceAll("[^\\x20-\\x7e]+"," ").strip();
+                    last=new java.io.IOException(host+": "+said.substring(0,Math.min(200,said.length())));
                 } catch (Exception e) { last=e; }
             }
         }

@@ -76,6 +76,8 @@ class HallMoneyTest {
         }
         long verified(Network n,String raw) {
             var tx=SignedSpend.decode(DogePairTest.id(raw),raw);
+            // FCH's consensus: a node verifies every signature as Schnorr (freecash, VerifySignature).
+            if (n==Network.FCH) for (var in:tx.getInputs()) assertEquals(65,in.getScriptBytes()[0],"FCH takes only Schnorr signatures");
             if (n!=Network.DOGE) return SignedSpend.verify(tx,raws).fee();
             long in=0;
             for (int i=0;i<tx.getInputs().size();i++) {
@@ -359,6 +361,29 @@ class HallMoneyTest {
         assertEquals(List.of(),w.step(600));
         assertFalse(w.status().has("pending"));
         assertTrue(Files.readString(dir.resolve("payments.jsonl")).contains(id));
+    }
+
+    @Test void anFchPaymentWithTheWrongKindOfSignatureIsSignedAgain() throws Exception {
+        var w=new World("{"+SERVERS+"}").fund(Network.FCH,2*FCH,100);
+        w.credit.put(FAST,0L);
+        w.credit.put(NICE,0L);
+        w.step(0);
+        var c=RawTx.parse(HEX.parseHex(w.last()),false).inputs().get(0);
+        String old=DogePairTest.pay(1,new DogePairTest.Coin(c.id(),c.index()),new DogePairTest.Out(FCH,script(FAST)));
+        Path file=dir.resolve("payments-"+FID+".json");
+        var saved=JSON.fromJson(Files.readString(file),JsonObject.class);
+        saved.getAsJsonObject("pending").addProperty("hex",old);
+        saved.getAsJsonObject("pending").addProperty("txid",DogePairTest.id(old));
+        Files.writeString(file,JSON.toJson(saved));
+        w.open("{"+SERVERS+"}");
+        assertEquals(List.of(),w.step(600));
+        assertFalse(w.sent.contains(old));
+        assertEquals(2,w.sent.size());
+        assertEquals(List.of(MIN,MIN),List.of(w.paid().get(script(FAST)),w.paid().get(script(NICE))));
+        assertTrue(Files.readString(dir.resolve("payments.jsonl")).contains("\"DROPPED\""));
+        w.mine(Network.FCH,w.last());
+        w.step(600);
+        assertTrue(w.status().getAsJsonObject("pending").get("mined").getAsBoolean());
     }
 
     @Test void anotherSpenderOfTheKeyIsReportedOnceItIsFinal() throws Exception {
